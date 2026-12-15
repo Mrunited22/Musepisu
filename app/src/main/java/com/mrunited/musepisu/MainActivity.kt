@@ -1,0 +1,659 @@
+package com.mrunited.musepisu
+
+import android.content.Intent
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.mrunited.musepisu.data.*
+import com.mrunited.musepisu.model.*
+import com.mrunited.musepisu.ui.*
+import com.mrunited.musepisu.ui.theme.*
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val vault = CookieVault(this)
+        setContent {
+            OnepisuTheme {
+                OnepisuDashboard(vault = vault)
+            }
+        }
+    }
+}
+
+@Composable
+fun OnepisuDashboard(vault: CookieVault) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+
+    var appState by remember { mutableStateOf(vault.loadState()) }
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedTab by remember { mutableIntStateOf(0) }
+    val expandedServices = remember { mutableStateMapOf<String, Boolean>() }
+
+    var netSettings by remember { mutableStateOf(NetworkTunnel.load(context)) }
+    var ipStatus by remember { mutableStateOf(IpStatus(loading = true)) }
+    val sshRunning by SshTunnel.isRunning
+
+    var showMenuDialog by remember { mutableStateOf(false) }
+    var showNetworkDialog by remember { mutableStateOf(false) }
+    var showAboutDialog by remember { mutableStateOf(false) }
+    var showAddServiceDialog by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<AccountSlot?>(null) }
+    var importCookieTarget by remember { mutableStateOf<AccountSlot?>(null) }
+    var menuTargetAccount by remember { mutableStateOf<AccountSlot?>(null) }
+    var isSwitching by remember { mutableStateOf(false) }
+
+    fun refreshIp() {
+        ipStatus = ipStatus.copy(loading = true, error = null)
+        scope.launch {
+            ipStatus = NetworkTunnel.fetchCurrentIp(context)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        refreshIp()
+    }
+
+    val exportSyncLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(vault.exportSyncJson(appState).toByteArray())
+                }
+                Toast.makeText(context, "Backup JSON berhasil disimpan!", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                Toast.makeText(context, "Gagal export: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    val importSyncLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText() ?: ""
+                appState = vault.importSyncJson(text, appState)
+                Toast.makeText(context, "Sinkronisasi berhasil diimpor!", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                Toast.makeText(context, "File JSON tidak valid: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    fun updateAndSave(next: AppState) {
+        appState = next
+        vault.saveState(next)
+    }
+
+    fun openAccount(account: AccountSlot) {
+        val svc = appState.services.find { it.id == account.serviceId } ?: return
+        isSwitching = true
+        scope.launch {
+            if (netSettings.mode == TunnelMode.SSH && !SshTunnel.isRunning.value && netSettings.sshHost.isNotBlank()) {
+                val (ok, msg) = SshTunnel.connect(netSettings)
+                if (!ok) {
+                    Toast.makeText(context, "SSH Gagal: $msg", Toast.LENGTH_LONG).show()
+                    if (netSettings.strictLock) {
+                        isSwitching = false
+                        return@launch
+                    }
+                } else {
+                    refreshIp()
+                }
+            }
+            // v1.4 anti-bocor: kunci ketat + tunnel belum siap = jangan buka
+            // akun secara direct. Sebelumnya SSH host kosong / proxy kosong
+            // tetap membuka akun dengan IP asli.
+            if (netSettings.strictLock && netSettings.mode == TunnelMode.SSH &&
+                !SshTunnel.isRunning.value
+            ) {
+                Toast.makeText(
+                    context,
+                    "Diblokir anti bocor IP: SSH belum terhubung. Isi & hubungkan SSH di menu Jaringan, atau matikan Kunci Ketat.",
+                    Toast.LENGTH_LONG
+                ).show()
+                isSwitching = false
+                return@launch
+            }
+            if (netSettings.strictLock && netSettings.mode == TunnelMode.PROXY &&
+                (netSettings.proxyHost.isBlank() || netSettings.proxyPort <= 0)
+            ) {
+                Toast.makeText(
+                    context,
+                    "Diblokir anti bocor IP: proxy belum diisi. Isi proxy di menu Jaringan, atau matikan Kunci Ketat.",
+                    Toast.LENGTH_LONG
+                ).show()
+                isSwitching = false
+                return@launch
+            }
+            vault.prepareWebViewForAccount(account.id, emptyList())
+            appState = vault.loadState()
+            isSwitching = false
+            val intent = Intent(context, BrowserActivity::class.java).apply {
+                putExtra("slot_id", account.id)
+                putExtra("slot_name", account.label)
+                putExtra("service_url", svc.url)
+            }
+            context.startActivity(intent)
+        }
+    }
+
+    fun addSlotForService(service: ServiceDef) {
+        val existing = appState.accounts.filter { it.serviceId == service.id }
+        if (existing.size >= 100) {
+            Toast.makeText(context, "Maksimal 100 slot per layanan", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val nextNum = existing.size + 1
+        val newSlot = AccountSlot(
+            id = UUID.randomUUID().toString(),
+            serviceId = service.id,
+            label = "$nextNum ${service.name}",
+            visitedOrigins = listOf(service.url)
+        )
+        updateAndSave(appState.copy(accounts = appState.accounts + newSlot))
+        expandedServices[service.id] = true
+    }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = NavyBg) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+        ) {
+            Spacer(Modifier.height(12.dp))
+
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Image(painter = painterResource(id = R.drawable.ic_hat_fg), contentDescription = "Musepisu Logo", modifier = Modifier.size(54.dp))
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Musepisu", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("Semua akun Muse • Satu Aplikasi", color = GoldAccent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text("v1.0.0 • ${appState.accounts.size} slot akun tersimpan", color = TextSecondary, fontSize = 11.sp)
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            // Live IP & Country Indicator Pill
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(NavyCard)
+                    .border(
+                        1.dp,
+                        if (netSettings.mode != TunnelMode.DIRECT && (netSettings.mode == TunnelMode.PROXY || sshRunning)) Color(0xFF4ADE80) else NavyBorder,
+                        RoundedCornerShape(12.dp)
+                    )
+                    .clickable { showNetworkDialog = true }
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+            ) {
+                val modeTag = when (netSettings.mode) {
+                    TunnelMode.DIRECT -> "Direct"
+                    TunnelMode.SSH -> if (sshRunning) "SSH ON" else "SSH OFF"
+                    TunnelMode.PROXY -> "Proxy"
+                }
+                val ipLine = when {
+                    ipStatus.loading -> "Mengecek IP & negara..."
+                    ipStatus.error != null -> "${ipStatus.error} ($modeTag)"
+                    ipStatus.ip.isNotBlank() -> "${ipStatus.flag} ${ipStatus.country} • ${ipStatus.ip} ($modeTag)"
+                    else -> "Tap untuk atur SSH / Proxy ($modeTag)"
+                }
+                Text(
+                    text = ipLine,
+                    color = if (netSettings.mode != TunnelMode.DIRECT && sshRunning) Color(0xFF4ADE80) else TextPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = "Refresh IP",
+                    tint = GoldAccent,
+                    modifier = Modifier.size(18.dp).clickable { refreshIp() }
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(NavyCard)
+                    .border(1.dp, NavyBorder, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                IconButton(onClick = { showMenuDialog = true }) {
+                    Icon(Icons.Default.Menu, contentDescription = "Menu", tint = GoldAccent)
+                }
+                TextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Cari akun atau layanan...", color = TextSecondary, fontSize = 14.sp) },
+                    singleLine = true,
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
+                        cursorColor = GoldAccent
+                    ),
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = {
+                    appState = vault.loadState()
+                    refreshIp()
+                    Toast.makeText(context, "Data & IP dimuat ulang", Toast.LENGTH_SHORT).show()
+                }) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = GoldAccent)
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val tabs = listOf("Muse", "Akun")
+                tabs.forEachIndexed { idx, title ->
+                    val selected = selectedTab == idx
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) GoldAccent else Color.Transparent)
+                            .clickable { selectedTab = idx }
+                            .padding(vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = title,
+                            color = if (selected) Color(0xFF0F172A) else TextSecondary,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            if (isSwitching) {
+                LinearProgressIndicator(color = GoldAccent, trackColor = NavyCard, modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp))
+            }
+
+            val query = searchQuery.trim().lowercase()
+            if (selectedTab == 0) {
+                val targetCat = ServiceCategory.AI
+                val filteredServices = appState.services.filter { svc ->
+                    svc.category == targetCat && (
+                        query.isEmpty() ||
+                            svc.name.lowercase().contains(query) ||
+                            appState.accounts.any { it.serviceId == svc.id && it.label.lowercase().contains(query) }
+                        )
+                }
+
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = 24.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    items(filteredServices, key = { it.id }) { svc ->
+                        val svcAccounts = appState.accounts.filter { it.serviceId == svc.id }
+                        val isExpanded = expandedServices[svc.id] ?: true
+
+                        ServiceGroupCard(
+                            service = svc,
+                            accounts = svcAccounts,
+                            isExpanded = isExpanded,
+                            onToggleExpand = { expandedServices[svc.id] = !isExpanded },
+                            onAddSlot = { addSlotForService(svc) },
+                            onOpenAccount = { openAccount(it) },
+                            onToggleFavorite = { acc ->
+                                updateAndSave(appState.copy(accounts = appState.accounts.map {
+                                    if (it.id == acc.id) it.copy(isFavorite = !it.isFavorite) else it
+                                }))
+                            },
+                            onMoreClick = { menuTargetAccount = it }
+                        )
+                    }
+
+                }
+            } else {
+                val allAccounts = appState.accounts
+                    .filter { acc ->
+                        val svcName = appState.services.find { it.id == acc.serviceId }?.name ?: ""
+                        query.isEmpty() || acc.label.lowercase().contains(query) || svcName.lowercase().contains(query)
+                    }
+                    .sortedByDescending { it.isFavorite }
+
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(bottom = 24.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    item {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { exportSyncLauncher.launch("musepisu_sync.json") },
+                                border = BorderStroke(1.dp, NavyBorder),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.Share, contentDescription = null, tint = GoldAccent, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Export Sync", color = TextPrimary, fontSize = 12.sp)
+                            }
+                            OutlinedButton(
+                                onClick = { importSyncLauncher.launch(arrayOf("application/json", "*/*")) },
+                                border = BorderStroke(1.dp, NavyBorder),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, tint = GoldAccent, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Import Sync", color = TextPrimary, fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    val rows = allAccounts.chunked(2)
+                    items(rows) { pair ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            pair.forEach { acc ->
+                                val svc = appState.services.find { it.id == acc.serviceId }
+                                Box(modifier = Modifier.weight(1f)) {
+                                    AccountCard(
+                                        account = acc,
+                                        badgeColor = Color(svc?.badgeColorHex ?: 0xFF3B82F6),
+                                        badgeLetter = svc?.name?.take(1)?.uppercase() ?: "?",
+                                        onOpen = { openAccount(acc) },
+                                        onToggleFav = {
+                                            updateAndSave(appState.copy(accounts = appState.accounts.map {
+                                                if (it.id == acc.id) it.copy(isFavorite = !it.isFavorite) else it
+                                            }))
+                                        },
+                                        onMore = { menuTargetAccount = acc }
+                                    )
+                                }
+                            }
+                            if (pair.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    menuTargetAccount?.let { acc ->
+        val svc = appState.services.find { it.id == acc.serviceId }
+        AlertDialog(
+            onDismissRequest = { menuTargetAccount = null },
+            containerColor = NavyCard,
+            title = { Text(acc.label, color = TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Cookie tersimpan: ${acc.cookies.size} item", color = TextSecondary, fontSize = 12.sp)
+                    Spacer(Modifier.height(6.dp))
+                    TextButton(onClick = { menuTargetAccount = null; renameTarget = acc }) {
+                        Icon(Icons.Default.Edit, contentDescription = null, tint = GoldAccent)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Ubah Nama Slot", color = TextPrimary)
+                    }
+                    TextButton(onClick = { menuTargetAccount = null; importCookieTarget = acc }) {
+                        Icon(Icons.Default.Add, contentDescription = null, tint = GoldAccent)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Import Cookie (JSON / cookies.txt)", color = TextPrimary)
+                    }
+                    TextButton(onClick = {
+                        val exported = vault.exportAccountCookiesJson(acc)
+                        clipboard.setText(AnnotatedString(exported))
+                        Toast.makeText(context, "Cookie disalin (${acc.cookies.size} item)", Toast.LENGTH_SHORT).show()
+                        menuTargetAccount = null
+                    }) {
+                        Icon(Icons.Default.Share, contentDescription = null, tint = GoldAccent)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Export Cookie ke Clipboard", color = TextPrimary)
+                    }
+                    TextButton(onClick = {
+                        scope.launch {
+                            if (appState.activeAccountId == acc.id) vault.clearWebViewSession()
+                            val next = appState.accounts.map {
+                                if (it.id == acc.id) it.copy(cookies = emptyList(), visitedOrigins = listOfNotNull(svc?.url)) else it
+                            }
+                            updateAndSave(appState.copy(accounts = next))
+                            Toast.makeText(context, "Cookie ${acc.label} direset", Toast.LENGTH_SHORT).show()
+                        }
+                        menuTargetAccount = null
+                    }) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, tint = AmberOrange)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Reset / Bersihkan Sesi", color = AmberOrange)
+                    }
+                    TextButton(onClick = {
+                        updateAndSave(appState.copy(accounts = appState.accounts.filterNot { it.id == acc.id }))
+                        menuTargetAccount = null
+                    }) {
+                        Icon(Icons.Default.Delete, contentDescription = null, tint = Color(0xFFEF4444))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Hapus Slot Akun", color = Color(0xFFEF4444))
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { menuTargetAccount = null }) { Text("TUTUP", color = GoldAccent) } }
+        )
+    }
+
+    renameTarget?.let { acc ->
+        var newLabel by remember { mutableStateOf(acc.label) }
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            containerColor = NavyCard,
+            title = { Text("Ubah Nama Slot", color = TextPrimary) },
+            text = { OutlinedTextField(value = newLabel, onValueChange = { newLabel = it }, label = { Text("Nama Slot") }, singleLine = true) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val trimmed = newLabel.trim()
+                    if (trimmed.isNotEmpty()) {
+                        updateAndSave(appState.copy(accounts = appState.accounts.map {
+                            if (it.id == acc.id) it.copy(label = trimmed) else it
+                        }))
+                    }
+                    renameTarget = null
+                }) { Text("SIMPAN", color = GoldAccent) }
+            },
+            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("BATAL", color = TextSecondary) } }
+        )
+    }
+
+    importCookieTarget?.let { acc ->
+        val svc = appState.services.find { it.id == acc.serviceId }
+        var rawCookie by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { importCookieTarget = null },
+            containerColor = NavyCard,
+            title = { Text("Import Cookie: ${acc.label}", color = TextPrimary) },
+            text = {
+                Column {
+                    Text("Tempel JSON (Musepisu / EditThisCookie) atau format Netscape cookies.txt:", color = TextSecondary, fontSize = 12.sp)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(value = rawCookie, onValueChange = { rawCookie = it }, placeholder = { Text("[{\"name\":\"...\", \"value\":\"...\"}]") }, minLines = 4, maxLines = 8)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    try {
+                        val parsed = vault.parseImportedCookies(rawCookie, svc?.url ?: "https://google.com")
+                        if (parsed.isEmpty()) {
+                            Toast.makeText(context, "Tidak ada cookie valid ditemukan", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val merged = vault.mergeCookieLists(acc.cookies, parsed)
+                            val nextAccounts = appState.accounts.map { if (it.id == acc.id) it.copy(cookies = merged) else it }
+                            val nextActive = if (appState.activeAccountId == acc.id) null else appState.activeAccountId
+                            updateAndSave(appState.copy(accounts = nextAccounts, activeAccountId = nextActive))
+                            Toast.makeText(context, "${parsed.size} cookie berhasil diimpor!", Toast.LENGTH_SHORT).show()
+                            importCookieTarget = null
+                        }
+                    } catch (e: Exception) {
+                        Toast.makeText(context, "Format salah: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }) { Text("IMPORT", color = GoldAccent) }
+            },
+            dismissButton = { TextButton(onClick = { importCookieTarget = null }) { Text("BATAL", color = TextSecondary) } }
+        )
+    }
+
+    if (showAddServiceDialog) {
+        var name by remember { mutableStateOf("") }
+        var url by remember { mutableStateOf("https://") }
+        var cat by remember { mutableStateOf(ServiceCategory.AI) }
+        AlertDialog(
+            onDismissRequest = { showAddServiceDialog = false },
+            containerColor = NavyCard,
+            title = { Text("Tambah Layanan Custom", color = TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nama Layanan") }, singleLine = true)
+                    OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("URL Web / Localhost") }, singleLine = true)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = cat == ServiceCategory.AI, onClick = { cat = ServiceCategory.AI }, label = { Text("AI") })
+                        FilterChip(selected = cat == ServiceCategory.SOCIAL, onClick = { cat = ServiceCategory.SOCIAL }, label = { Text("Sosial & Mail") })
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val cleanName = name.trim()
+                    val cleanUrl = url.trim().let { if (!it.startsWith("http://") && !it.startsWith("https://")) "https://$it" else it }
+                    if (cleanName.isNotEmpty() && cleanUrl.length > 8) {
+                        val svc = ServiceDef("custom_${UUID.randomUUID().toString().take(8)}", cleanName, cleanUrl, cat, 0xFFF59E0B, true)
+                        val slot = AccountSlot(serviceId = svc.id, label = "1 $cleanName", visitedOrigins = listOf(cleanUrl))
+                        updateAndSave(appState.copy(services = appState.services + svc, accounts = appState.accounts + slot))
+                        showAddServiceDialog = false
+                    }
+                }) { Text("TAMBAH", color = GoldAccent) }
+            },
+            dismissButton = { TextButton(onClick = { showAddServiceDialog = false }) { Text("BATAL", color = TextSecondary) } }
+        )
+    }
+
+    if (showMenuDialog) {
+        AlertDialog(
+            onDismissRequest = { showMenuDialog = false },
+            containerColor = NavyCard,
+            title = { Text("Menu Musepisu", color = TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column {
+                    TextButton(onClick = { showMenuDialog = false; showNetworkDialog = true }) {
+                        Icon(Icons.Default.Lock, contentDescription = null, tint = GoldAccent)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Jaringan: SSH Gratis & Proxy", color = TextPrimary)
+                    }
+                    TextButton(onClick = { showMenuDialog = false; showAddServiceDialog = true }) {
+                        Icon(Icons.Default.Add, contentDescription = null, tint = GoldAccent)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Tambah Layanan / URL Custom", color = TextPrimary)
+                    }
+                    TextButton(onClick = { showMenuDialog = false; exportSyncLauncher.launch("musepisu_sync.json") }) {
+                        Icon(Icons.Default.Share, contentDescription = null, tint = GoldAccent)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Export Backup Sync (JSON)", color = TextPrimary)
+                    }
+                    TextButton(onClick = { showMenuDialog = false; importSyncLauncher.launch(arrayOf("application/json", "*/*")) }) {
+                        Icon(Icons.Default.Add, contentDescription = null, tint = GoldAccent)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Import Backup Sync (JSON)", color = TextPrimary)
+                    }
+                    TextButton(onClick = { showMenuDialog = false; showAboutDialog = true }) {
+                        Icon(Icons.Default.Info, contentDescription = null, tint = GoldAccent)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Panduan & Tentang Aplikasi", color = TextPrimary)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showMenuDialog = false }) { Text("TUTUP", color = GoldAccent) } }
+        )
+    }
+
+    if (showNetworkDialog) {
+        NetworkTunnelDialog(
+            initial = netSettings,
+            ipStatus = ipStatus,
+            onDismiss = { showNetworkDialog = false },
+            onSave = { next ->
+                NetworkTunnel.save(context, next)
+                netSettings = next
+                if (next.mode != TunnelMode.SSH && SshTunnel.isRunning.value) {
+                    SshTunnel.disconnect()
+                }
+                showNetworkDialog = false
+                refreshIp()
+            },
+            onConnectSsh = { next ->
+                NetworkTunnel.save(context, next)
+                netSettings = next
+                scope.launch {
+                    val (ok, msg) = SshTunnel.connect(next)
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    if (ok) refreshIp()
+                }
+            },
+            onDisconnectSsh = {
+                SshTunnel.disconnect()
+                refreshIp()
+            },
+            onRefreshIp = { next ->
+                NetworkTunnel.save(context, next)
+                netSettings = next
+                refreshIp()
+            }
+        )
+    }
+
+    if (showAboutDialog) AboutOnepisuDialog(onDismiss = { showAboutDialog = false })
+}

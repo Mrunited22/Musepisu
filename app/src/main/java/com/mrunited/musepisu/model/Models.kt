@@ -1,0 +1,63 @@
+package com.mrunited.musepisu.model
+
+import java.util.UUID
+
+enum class ServiceCategory(val label: String) {
+    AI("AI"),
+    SOCIAL("Sosial & Mail")
+}
+
+data class ServiceDef(
+    val id: String,
+    val name: String,
+    val url: String,
+    val category: ServiceCategory,
+    val badgeColorHex: Long,
+    val isCustom: Boolean = false
+)
+
+data class CookieEntry(
+    val url: String,
+    val domain: String,
+    val name: String,
+    val value: String,
+    val path: String = "/"
+)
+
+data class AccountSlot(
+    val id: String = UUID.randomUUID().toString(),
+    val serviceId: String,
+    val label: String,
+    val isFavorite: Boolean = false,
+    val cookies: List<CookieEntry> = emptyList(),
+    val visitedOrigins: List<String> = emptyList()
+)
+
+data class AppState(
+    val services: List<ServiceDef>,
+    val accounts: List<AccountSlot>,
+    val activeAccountId: String? = null
+)
+
+object DefaultCatalog {
+    val defaultServices = listOf(
+        ServiceDef("museai", "Muse AI", "https://muse.ai", ServiceCategory.AI, 0xFF2563EB)
+    )
+
+    fun createInitialState(): AppState {
+        val muse = defaultServices.first()
+        val initialAccounts = (1..9).map { n ->
+            AccountSlot(
+                id = "init_museai_$n",
+                serviceId = muse.id,
+                label = "Akun Muse $n",
+                visitedOrigins = listOf(muse.url)
+            )
+        }
+        return AppState(
+            services = defaultServices,
+            accounts = initialAccounts,
+            activeAccountId = null
+        )
+    }
+}
