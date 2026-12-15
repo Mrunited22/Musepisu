@@ -13,6 +13,12 @@ import java.io.File
 import java.net.URI
 import kotlin.coroutines.resume
 
+/** Hasil import sync: state gabungan + pengaturan jaringan bila file membawanya. */
+data class SyncImportResult(
+    val state: AppState,
+    val netSettings: NetSettings?
+)
+
 class CookieVault(private val context: Context) {
 
     private val stateFile = File(context.filesDir, "musepisu_state.json")
@@ -67,14 +73,30 @@ class CookieVault(private val context: Context) {
         stateFile.writeText(serializeStateJson(state).toString())
     }
 
-    fun exportSyncJson(state: AppState): String = serializeStateJson(state).toString(2)
+    fun exportSyncJson(state: AppState, netSettings: NetSettings? = null): String {
+        val root = serializeStateJson(state)
+        // Pengaturan SSH/proxy ikut di dalam file (yang kini terenkripsi
+        // password), biar pindah HP tidak perlu isi SSH ulang.
+        if (netSettings != null) root.put("netSettings", netSettingsToJson(netSettings))
+        return root.toString(2)
+    }
 
-    fun importSyncJson(rawJson: String, current: AppState): AppState {
-        val imported = parseStateJson(JSONObject(rawJson))
-        val mergedServices = (current.services + imported.services).distinctBy { it.id }
+    fun importSyncJson(rawJson: String, current: AppState): AppState =
+        importSync(rawJson, current).state
+
+    fun importSync(rawJson: String, current: AppState): SyncImportResult {
+        val root = JSONObject(rawJson)
+        val imported = parseStateJson(root)
+        val importedNet = root.optJSONObject("netSettings")?.let { parseNetSettings(it) }
+        // Musepisu is Muse-only: importing a full Onepisu backup must not
+        // bring back its other services. Keep only Muse accounts, so a
+        // Onepisu Export Sync file moves Muse logins here (or to another
+        // phone) without re-login and without the extra services.
+        val museServiceId = DefaultCatalog.defaultServices.first().id
+        val mergedServices = current.services
 
         val currentById = current.accounts.associateBy { it.id }.toMutableMap()
-        for (acc in imported.accounts) {
+        for (acc in imported.accounts.filter { it.serviceId == museServiceId }) {
             val existing = currentById[acc.id]
             if (existing == null) {
                 currentById[acc.id] = acc
@@ -88,7 +110,46 @@ class CookieVault(private val context: Context) {
         }
         val next = current.copy(services = mergedServices, accounts = currentById.values.toList())
         saveState(next)
-        return next
+        return SyncImportResult(next, importedNet)
+    }
+
+    private fun netSettingsToJson(s: NetSettings): JSONObject = JSONObject().apply {
+        put("mode", s.mode.name)
+        put("proxyType", s.proxyType)
+        put("proxyHost", s.proxyHost)
+        put("proxyPort", s.proxyPort)
+        put("proxyUser", s.proxyUser)
+        put("proxyPass", s.proxyPass)
+        put("sshHost", s.sshHost)
+        put("sshPort", s.sshPort)
+        put("sshUser", s.sshUser)
+        put("sshPass", s.sshPass)
+        put("strictLock", s.strictLock)
+        put("blockIdForMuse", s.blockIdForMuse)
+        put("allowThirdPartyCookies", s.allowThirdPartyCookies)
+    }
+
+    private fun parseNetSettings(o: JSONObject): NetSettings {
+        val mode = try {
+            TunnelMode.valueOf(o.optString("mode", TunnelMode.DIRECT.name))
+        } catch (_: Exception) {
+            TunnelMode.DIRECT
+        }
+        return NetSettings(
+            mode = mode,
+            proxyType = o.optString("proxyType", "SOCKS5"),
+            proxyHost = o.optString("proxyHost", "127.0.0.1"),
+            proxyPort = o.optInt("proxyPort", 1080),
+            proxyUser = o.optString("proxyUser", ""),
+            proxyPass = o.optString("proxyPass", ""),
+            sshHost = o.optString("sshHost", ""),
+            sshPort = o.optInt("sshPort", 22),
+            sshUser = o.optString("sshUser", ""),
+            sshPass = o.optString("sshPass", ""),
+            strictLock = o.optBoolean("strictLock", true),
+            blockIdForMuse = o.optBoolean("blockIdForMuse", true),
+            allowThirdPartyCookies = o.optBoolean("allowThirdPartyCookies", false)
+        )
     }
 
     fun exportAccountCookiesJson(account: AccountSlot): String {

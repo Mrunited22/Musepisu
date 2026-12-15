@@ -435,14 +435,14 @@ fun AboutOnepisuDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = NavyCard,
-        title = { Text("Musepisu v1.0.0", color = TextPrimary, fontWeight = FontWeight.Bold) },
+        title = { Text("Musepisu v1.1.0", color = TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Text(
                 text = "Semua akun Muse dalam satu aplikasi, fokus Muse saja.\n\n" +
                     "• Multi-Akun Muse: 9 slot akun Muse siap pakai, klik + untuk menambah slot.\n\n" +
                     "• Indikator IP & Built-in SSH: Lihat negara & IP aktif langsung di header, atau tempel akun SSH gratis 3/7 hari (Port 22) di menu Jaringan.\n\n" +
                     "• Fullscreen & Split Screen: Di dalam browser, tekan tombol Full untuk layar penuh 100% atau Split untuk Google 55%/45%.\n\n" +
-                    "• Sync Offline: Gunakan Export/Import Sync JSON di tab Akun untuk backup ke HP lain.",
+                    "• Sync Offline: Export Sync kini terenkripsi password dan ikut membawa pengaturan SSH, jadi pindah HP tinggal Import dan masukkan password. File lama tanpa password tetap bisa diimport.",
                 color = TextSecondary,
                 fontSize = 13.sp,
                 lineHeight = 19.sp

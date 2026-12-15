@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -29,6 +30,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -36,7 +40,9 @@ import com.mrunited.musepisu.data.*
 import com.mrunited.musepisu.model.*
 import com.mrunited.musepisu.ui.*
 import com.mrunited.musepisu.ui.theme.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 class MainActivity : ComponentActivity() {
@@ -74,6 +80,11 @@ fun OnepisuDashboard(vault: CookieVault) {
     var importCookieTarget by remember { mutableStateOf<AccountSlot?>(null) }
     var menuTargetAccount by remember { mutableStateOf<AccountSlot?>(null) }
     var isSwitching by remember { mutableStateOf(false) }
+    var showExportPasswordDialog by remember { mutableStateOf(false) }
+    // Password export hanya dipegang di memori sampai pemilih file selesai,
+    // lalu langsung dibuang. Tidak pernah disimpan ke disk.
+    var pendingExportPassword by remember { mutableStateOf<String?>(null) }
+    var pendingImportEncrypted by remember { mutableStateOf<String?>(null) }
 
     fun refreshIp() {
         ipStatus = ipStatus.copy(loading = true, error = null)
@@ -86,17 +97,58 @@ fun OnepisuDashboard(vault: CookieVault) {
         refreshIp()
     }
 
+    fun applyImportResult(result: SyncImportResult, wasEncrypted: Boolean) {
+        appState = result.state
+        val net = result.netSettings
+        if (net != null) {
+            // Pengaturan SSH/proxy dari file langsung diterapkan, sama
+            // seperti disimpan dari menu Jaringan.
+            NetworkTunnel.save(context, net)
+            netSettings = net
+            if (SshTunnel.isRunning.value) {
+                // Putus tunnel lama: pengaturan sudah diganti hasil import,
+                // buka akun berikutnya akan connect ulang dengan yang baru.
+                SshTunnel.disconnect()
+            }
+            refreshIp()
+        }
+        val msg = when {
+            net != null && !wasEncrypted ->
+                "Sinkronisasi berhasil diimpor, pengaturan SSH ikut dipulihkan. Perhatian: file lama ini tidak terenkripsi, export ulang dengan password ya."
+            net != null ->
+                "Sinkronisasi berhasil diimpor, pengaturan SSH ikut dipulihkan!"
+            !wasEncrypted ->
+                "Sinkronisasi berhasil diimpor. Perhatian: file lama ini tidak terenkripsi, export ulang dengan password ya."
+            else -> "Sinkronisasi berhasil diimpor!"
+        }
+        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+    }
+
     val exportSyncLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
-        if (uri != null) {
-            try {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(vault.exportSyncJson(appState).toByteArray())
+        val password = pendingExportPassword
+        pendingExportPassword = null
+        if (uri != null && password != null) {
+            scope.launch {
+                try {
+                    val plain = vault.exportSyncJson(appState, NetworkTunnel.load(context))
+                    val encrypted = withContext(Dispatchers.Default) {
+                        SyncCrypto.encrypt(plain, password, SyncCrypto.FORMAT_MUSEPISU)
+                    }
+                    withContext(Dispatchers.IO) {
+                        val out = context.contentResolver.openOutputStream(uri)
+                            ?: throw IllegalStateException("file tujuan tidak bisa dibuka")
+                        out.use { it.write(encrypted.toByteArray(Charsets.UTF_8)) }
+                    }
+                    Toast.makeText(
+                        context,
+                        "Backup terenkripsi berhasil disimpan! Ingat password-nya ya, tanpa password file tidak bisa dibuka.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } catch (e: Exception) {
+                    Toast.makeText(context, "Gagal export, coba lagi ya.", Toast.LENGTH_LONG).show()
                 }
-                Toast.makeText(context, "Backup JSON berhasil disimpan!", Toast.LENGTH_SHORT).show()
-            } catch (e: Exception) {
-                Toast.makeText(context, "Gagal export: ${e.message}", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -105,12 +157,26 @@ fun OnepisuDashboard(vault: CookieVault) {
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            try {
-                val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText() ?: ""
-                appState = vault.importSyncJson(text, appState)
-                Toast.makeText(context, "Sinkronisasi berhasil diimpor!", Toast.LENGTH_SHORT).show()
-            } catch (e: Exception) {
-                Toast.makeText(context, "File JSON tidak valid: ${e.message}", Toast.LENGTH_LONG).show()
+            scope.launch {
+                try {
+                    val text = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText() ?: ""
+                    }
+                    when {
+                        text.isBlank() ->
+                            Toast.makeText(context, "File kosong atau tidak bisa dibaca.", Toast.LENGTH_LONG).show()
+                        SyncCrypto.isEncrypted(text) ->
+                            // Minta password dulu lewat dialog; data belum diubah apa pun.
+                            pendingImportEncrypted = text
+                        else -> {
+                            // File plaintext lama tetap bisa diimport.
+                            val result = withContext(Dispatchers.IO) { vault.importSync(text, appState) }
+                            applyImportResult(result, wasEncrypted = false)
+                        }
+                    }
+                } catch (e: Exception) {
+                    Toast.makeText(context, "File JSON tidak valid.", Toast.LENGTH_LONG).show()
+                }
             }
         }
     }
@@ -206,7 +272,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Musepisu", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
                     Text("Semua akun Muse • Satu Aplikasi", color = GoldAccent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Text("v1.0.0 • ${appState.accounts.size} slot akun tersimpan", color = TextSecondary, fontSize = 11.sp)
+                    Text("v1.1.0 • ${appState.accounts.size} slot akun tersimpan", color = TextSecondary, fontSize = 11.sp)
                 }
             }
 
@@ -380,7 +446,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                     item {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             OutlinedButton(
-                                onClick = { exportSyncLauncher.launch("musepisu_sync.json") },
+                                onClick = { showExportPasswordDialog = true },
                                 border = BorderStroke(1.dp, NavyBorder),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.weight(1f)
@@ -548,6 +614,128 @@ fun OnepisuDashboard(vault: CookieVault) {
         )
     }
 
+    if (showExportPasswordDialog) {
+        var password by remember { mutableStateOf("") }
+        var confirmPassword by remember { mutableStateOf("") }
+        var showPassword by remember { mutableStateOf(false) }
+        var errorText by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showExportPasswordDialog = false },
+            containerColor = NavyCard,
+            title = { Text("Export Backup Terenkripsi", color = TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "File backup berisi cookie login dan pengaturan SSH, jadi wajib dikunci password. Password ini dipakai lagi saat import di HP lain. Kalau lupa, file tidak bisa dibuka.",
+                        color = TextSecondary, fontSize = 12.sp
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it; errorText = null },
+                        label = { Text("Password (minimal 6 karakter)") },
+                        singleLine = true,
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        trailingIcon = {
+                            TextButton(onClick = { showPassword = !showPassword }) {
+                                Text(if (showPassword) "Sembunyi" else "Tampil", color = GoldAccent, fontSize = 12.sp)
+                            }
+                        }
+                    )
+                    OutlinedTextField(
+                        value = confirmPassword,
+                        onValueChange = { confirmPassword = it; errorText = null },
+                        label = { Text("Ulangi Password") },
+                        singleLine = true,
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                    )
+                    errorText?.let { Text(it, color = Color(0xFFEF4444), fontSize = 12.sp) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    when {
+                        password.length < 6 -> errorText = "Password minimal 6 karakter."
+                        password != confirmPassword -> errorText = "Konfirmasi password tidak sama."
+                        else -> {
+                            pendingExportPassword = password
+                            showExportPasswordDialog = false
+                            exportSyncLauncher.launch("musepisu_sync_terenkripsi.json")
+                        }
+                    }
+                }) { Text("LANJUT EXPORT", color = GoldAccent) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExportPasswordDialog = false }) { Text("BATAL", color = TextSecondary) }
+            }
+        )
+    }
+
+    pendingImportEncrypted?.let { encryptedText ->
+        var password by remember { mutableStateOf("") }
+        var showPassword by remember { mutableStateOf(false) }
+        var errorText by remember { mutableStateOf<String?>(null) }
+        var isDecrypting by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { if (!isDecrypting) pendingImportEncrypted = null },
+            containerColor = NavyCard,
+            title = { Text("Import Backup Terenkripsi", color = TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "File ini terkunci password. Masukkan password yang dipakai saat export.",
+                        color = TextSecondary, fontSize = 12.sp
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it; errorText = null },
+                        label = { Text("Password Backup") },
+                        singleLine = true,
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        trailingIcon = {
+                            TextButton(onClick = { showPassword = !showPassword }) {
+                                Text(if (showPassword) "Sembunyi" else "Tampil", color = GoldAccent, fontSize = 12.sp)
+                            }
+                        }
+                    )
+                    errorText?.let { Text(it, color = Color(0xFFEF4444), fontSize = 12.sp) }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isDecrypting,
+                    onClick = {
+                        isDecrypting = true
+                        scope.launch {
+                            try {
+                                val plain = withContext(Dispatchers.Default) {
+                                    SyncCrypto.decrypt(encryptedText, password)
+                                }
+                                val result = withContext(Dispatchers.IO) {
+                                    vault.importSync(plain, appState)
+                                }
+                                pendingImportEncrypted = null
+                                applyImportResult(result, wasEncrypted = true)
+                            } catch (e: Exception) {
+                                // Password salah / file rusak: tidak ada data yang diubah.
+                                errorText = "Password salah atau file rusak."
+                                isDecrypting = false
+                            }
+                        }
+                    }
+                ) { Text(if (isDecrypting) "MEMBUKA..." else "IMPORT", color = GoldAccent) }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isDecrypting,
+                    onClick = { pendingImportEncrypted = null }
+                ) { Text("BATAL", color = TextSecondary) }
+            }
+        )
+    }
+
     if (showAddServiceDialog) {
         var name by remember { mutableStateOf("") }
         var url by remember { mutableStateOf("https://") }
@@ -599,7 +787,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                         Spacer(Modifier.width(8.dp))
                         Text("Tambah Layanan / URL Custom", color = TextPrimary)
                     }
-                    TextButton(onClick = { showMenuDialog = false; exportSyncLauncher.launch("musepisu_sync.json") }) {
+                    TextButton(onClick = { showMenuDialog = false; showExportPasswordDialog = true }) {
                         Icon(Icons.Default.Share, contentDescription = null, tint = GoldAccent)
                         Spacer(Modifier.width(8.dp))
                         Text("Export Backup Sync (JSON)", color = TextPrimary)
