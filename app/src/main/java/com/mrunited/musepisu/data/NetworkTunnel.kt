@@ -56,8 +56,23 @@ data class IpStatus(
     val country: String = "",
     val countryCode: String = "",
     val flag: String = "🌐",
+    val city: String = "",
+    val timezone: String = "",
     val loading: Boolean = false,
     val error: String? = null
+)
+
+// IP luar negeri terakhir yang berhasil terdeteksi. Tetap ditampilkan di
+// dashboard walau SSH/VPN mati, dan zona waktunya yang dikunci di halaman
+// Muse sampai IP baru terdeteksi (biar sidik jari tidak berubah-ubah).
+data class LastIpInfo(
+    val ip: String,
+    val country: String,
+    val countryCode: String,
+    val flag: String,
+    val city: String,
+    val timezone: String,
+    val detectedAtMs: Long
 )
 
 object SshTunnel {
@@ -77,7 +92,21 @@ object SshTunnel {
 
     private val pool = Executors.newCachedThreadPool()
 
-    suspend fun connect(settings: NetSettings): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+    // Anti-DC: ingat pengaturan + konteks terakhir supaya bisa sambung
+    // ulang otomatis dan menjaga foreground service tetap jalan.
+    @Volatile private var appContext: Context? = null
+    @Volatile private var lastSettings: NetSettings? = null
+    @Volatile private var manualDisconnect = true
+    @Volatile private var reconnecting = false
+
+    suspend fun connect(settings: NetSettings, context: Context? = null): Pair<Boolean, String> {
+        if (context != null) appContext = context.applicationContext
+        lastSettings = settings
+        manualDisconnect = false
+        return connectInternal(settings)
+    }
+
+    private suspend fun connectInternal(settings: NetSettings): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         disconnectInternal()
         if (settings.sshHost.isBlank() || settings.sshUser.isBlank()) {
             return@withContext false to "Host & Username SSH wajib diisi"
@@ -104,6 +133,14 @@ object SshTunnel {
             statusText.value = "Terhubung (127.0.0.1:$localSocksPort)"
 
             pool.execute { acceptLoop(ss, sess) }
+            pool.execute { monitorLoop(ss, sess) }
+            // Jaga proses tetap hidup di latar belakang (anti dibunuh Android).
+            appContext?.let { ctx ->
+                TunnelKeepAliveService.start(ctx, "SSH terhubung • ${settings.sshHost.trim()}")
+                // Port SOCKS lokal bisa berubah tiap connect: arahkan ulang
+                // WebView ke port yang baru supaya halaman tidak nyangkut.
+                NetworkTunnel.applyToWebView(ctx) {}
+            }
             true to "SSH Terhubung!"
         } catch (e: Exception) {
             disconnectInternal()
@@ -114,8 +151,55 @@ object SshTunnel {
     }
 
     fun disconnect() {
+        // Putus manual oleh user: jangan sambung ulang otomatis.
+        manualDisconnect = true
+        reconnecting = false
         disconnectInternal()
         statusText.value = "Terputus"
+        appContext?.let { TunnelKeepAliveService.stop(it) }
+    }
+
+    // Pantau sesi SSH: kalau server memutus diam-diam, tutup socket lokal
+    // supaya acceptLoop keluar dan reconnect otomatis terpicu.
+    private fun monitorLoop(ss: ServerSocket, sess: Session) {
+        while (!ss.isClosed && isRunning.value) {
+            try { Thread.sleep(10_000) } catch (_: Exception) { break }
+            if (!sess.isConnected) {
+                try { ss.close() } catch (_: Exception) {}
+                break
+            }
+        }
+    }
+
+    // Sambung ulang otomatis dengan jeda bertahap kalau putus bukan
+    // karena user. Maksimal 3 kali: 5, 15, 30 detik.
+    private fun scheduleReconnect() {
+        val settings = lastSettings ?: return
+        if (manualDisconnect || reconnecting) return
+        if (settings.sshHost.isBlank() || settings.sshUser.isBlank()) return
+        reconnecting = true
+        pool.execute {
+            val delaysSec = listOf(5, 15, 30)
+            var restored = false
+            for ((index, waitSec) in delaysSec.withIndex()) {
+                if (manualDisconnect) break
+                statusText.value =
+                    "SSH terputus, menyambung ulang dalam $waitSec detik (percobaan ${index + 1}/${delaysSec.size})..."
+                appContext?.let {
+                    TunnelKeepAliveService.start(it, "SSH terputus, menyambung ulang...")
+                }
+                try { Thread.sleep(waitSec * 1000L) } catch (_: Exception) { break }
+                if (manualDisconnect) break
+                statusText.value = "Menyambung ulang SSH (percobaan ${index + 1}/${delaysSec.size})..."
+                val (ok, _) = kotlinx.coroutines.runBlocking { connectInternal(settings) }
+                if (ok) { restored = true; break }
+            }
+            reconnecting = false
+            if (!restored && !manualDisconnect) {
+                statusText.value = "SSH terputus, sambung ulang gagal. Hubungkan manual di menu Jaringan."
+                appContext?.let { TunnelKeepAliveService.stop(it) }
+            }
+        }
     }
 
     private fun disconnectInternal() {
@@ -141,6 +225,7 @@ object SshTunnel {
             isRunning.value = false
             localSocksPort = 0
             statusText.value = "Koneksi SSH terputus"
+            scheduleReconnect()
         }
     }
 
@@ -244,13 +329,57 @@ object NetworkTunnel {
         TunnelMode.SSH -> "SSH:${s.sshHost.trim()}:${s.sshPort}:${SshTunnel.localSocksPort}"
     }
 
-    private fun cacheIpIfGood(key: String, st: IpStatus): IpStatus {
+    // Kartu IP & zona waktu terakhir (persisten, tampil walau SSH mati).
+    val lastIpInfo = mutableStateOf<LastIpInfo?>(null)
+
+    fun loadLastIp(context: Context): LastIpInfo? {
+        val sp = context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+        val ip = sp.getString("last_ip", "") ?: ""
+        if (ip.isBlank()) return null
+        val info = LastIpInfo(
+            ip = ip,
+            country = sp.getString("last_country", "") ?: "",
+            countryCode = sp.getString("last_country_code", "") ?: "",
+            flag = sp.getString("last_flag", "🌐") ?: "🌐",
+            city = sp.getString("last_city", "") ?: "",
+            timezone = sp.getString("last_timezone", "") ?: "",
+            detectedAtMs = sp.getLong("last_detected_at", 0L)
+        )
+        lastIpInfo.value = info
+        return info
+    }
+
+    private fun saveLastIp(context: Context, st: IpStatus) {
+        val tz = st.timezone.ifBlank { timezoneForCountry(st.countryCode).first }
+        val info = LastIpInfo(
+            ip = st.ip,
+            country = st.country,
+            countryCode = st.countryCode,
+            flag = st.flag,
+            city = st.city,
+            timezone = tz,
+            detectedAtMs = System.currentTimeMillis()
+        )
+        lastIpInfo.value = info
+        context.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
+            .putString("last_ip", info.ip)
+            .putString("last_country", info.country)
+            .putString("last_country_code", info.countryCode)
+            .putString("last_flag", info.flag)
+            .putString("last_city", info.city)
+            .putString("last_timezone", info.timezone)
+            .putLong("last_detected_at", info.detectedAtMs)
+            .apply()
+    }
+
+    private fun cacheIpIfGood(context: Context, key: String, st: IpStatus): IpStatus {
         if (st.error == null && st.ip.isNotBlank() &&
             !st.countryCode.equals("ID", ignoreCase = true)
         ) {
             cachedIp = st
             cachedIpKey = key
             cachedIpAtMs = System.currentTimeMillis()
+            saveLastIp(context, st)
         }
         return st
     }
@@ -392,12 +521,15 @@ object NetworkTunnel {
             if (obj.optBoolean("success", true) && obj.has("ip")) {
                 val cc = obj.optString("country_code", "")
                 return@withContext cacheIpIfGood(
+                    context,
                     cacheKey,
                     IpStatus(
                         ip = obj.optString("ip", ""),
                         country = obj.optString("country", cc),
                         countryCode = cc,
-                        flag = countryCodeToFlag(cc)
+                        flag = countryCodeToFlag(cc),
+                        city = obj.optString("city", ""),
+                        timezone = obj.optJSONObject("timezone")?.optString("id", "") ?: ""
                     )
                 )
             }
@@ -416,12 +548,14 @@ object NetworkTunnel {
                 ip = obj.optString("ip", ""),
                 country = cc,
                 countryCode = cc,
-                flag = countryCodeToFlag(cc)
+                flag = countryCodeToFlag(cc),
+                city = obj.optString("city", ""),
+                timezone = obj.optString("timezone", "")
             )
         } catch (e: Exception) {
             IpStatus(error = "Gagal cek IP")
         }
-        cacheIpIfGood(cacheKey, fallback)
+        cacheIpIfGood(context, cacheKey, fallback)
     }
 
     fun timezoneForCountry(code: String): Triple<String, Int, String> {
