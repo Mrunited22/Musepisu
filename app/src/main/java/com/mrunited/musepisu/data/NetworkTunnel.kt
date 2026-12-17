@@ -119,12 +119,12 @@ object SshTunnel {
             sess.setPassword(settings.sshPass)
             sess.setConfig("StrictHostKeyChecking", "no")
             sess.setConfig("PreferredAuthentications", "password,keyboard-interactive")
-            sess.serverAliveInterval = 15000
-            sess.serverAliveCountMax = 3
+            sess.serverAliveInterval = 10000
+            sess.serverAliveCountMax = 2
             sess.timeout = 15000
             sess.connect(15000)
 
-            val ss = ServerSocket(0, 64, InetAddress.getByName("127.0.0.1"))
+            val ss = ServerSocket(0, 128, InetAddress.getByName("127.0.0.1"))
             localSocksPort = ss.localPort
             session = sess
             serverSocket = ss
@@ -162,8 +162,18 @@ object SshTunnel {
     // Pantau sesi SSH: kalau server memutus diam-diam, tutup socket lokal
     // supaya acceptLoop keluar dan reconnect otomatis terpicu.
     private fun monitorLoop(ss: ServerSocket, sess: Session) {
+        var ticks = 0
         while (!ss.isClosed && isRunning.value) {
-            try { Thread.sleep(10_000) } catch (_: Exception) { break }
+            try { Thread.sleep(3_000) } catch (_: Exception) { break }
+            ticks++
+            // Keepalive aktif tiap ~9 detik: server mati terdeteksi jauh
+            // lebih cepat daripada menunggu timeout TCP.
+            if (ticks % 3 == 0) {
+                try { sess.sendKeepAliveMsg() } catch (_: Exception) {
+                    try { ss.close() } catch (_: Exception) {}
+                    break
+                }
+            }
             if (!sess.isConnected) {
                 try { ss.close() } catch (_: Exception) {}
                 break
@@ -179,7 +189,7 @@ object SshTunnel {
         if (settings.sshHost.isBlank() || settings.sshUser.isBlank()) return
         reconnecting = true
         pool.execute {
-            val delaysSec = listOf(5, 15, 30)
+            val delaysSec = listOf(1, 3, 7, 15)
             var restored = false
             for ((index, waitSec) in delaysSec.withIndex()) {
                 if (manualDisconnect) break
@@ -232,7 +242,8 @@ object SshTunnel {
     private fun handleSocks5(client: Socket, sess: Session) {
         var channel: ChannelDirectTCPIP? = null
         try {
-            client.soTimeout = 20000
+            client.tcpNoDelay = true
+            client.soTimeout = 12000
             val inp = DataInputStream(client.getInputStream())
             val out = client.getOutputStream()
 
@@ -299,7 +310,7 @@ object SshTunnel {
     }
 
     private fun pipeStream(src: InputStream, dst: OutputStream) {
-        val buf = ByteArray(8192)
+        val buf = ByteArray(32768)
         try {
             while (true) {
                 val n = src.read(buf)
@@ -331,6 +342,21 @@ object NetworkTunnel {
 
     // Kartu IP & zona waktu terakhir (persisten, tampil walau SSH mati).
     val lastIpInfo = mutableStateOf<LastIpInfo?>(null)
+
+    // Hasil verifikasi IP non-Indonesia yang masih segar untuk mode
+    // tunnel saat ini, atau null. Dipakai jalur cepat BrowserActivity:
+    // halaman langsung dimuat, verifikasi ulang jalan di latar belakang.
+    fun freshVerifiedIp(context: Context, maxAgeMs: Long = 10 * 60 * 1000L): IpStatus? {
+        val s = load(context)
+        if (s.mode == TunnelMode.SSH && !SshTunnel.isRunning.value) return null
+        if (s.mode == TunnelMode.PROXY && (s.proxyHost.isBlank() || s.proxyPort <= 0)) return null
+        val hit = cachedIp ?: return null
+        if (cachedIpKey != ipCacheKey(s)) return null
+        if (System.currentTimeMillis() - cachedIpAtMs > maxAgeMs) return null
+        if (hit.error != null || hit.ip.isBlank() ||
+            hit.countryCode.equals("ID", ignoreCase = true)) return null
+        return hit
+    }
 
     fun loadLastIp(context: Context): LastIpInfo? {
         val sp = context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
@@ -443,20 +469,16 @@ object NetworkTunnel {
                 }
                 TunnelMode.PROXY -> {
                     if (s.proxyHost.isBlank() || s.proxyPort <= 0) {
-                        if (s.strictLock) {
-                            // Kunci ketat: proxy belum diisi = jangan jalan direct (IP bocor).
-                            // Arahkan ke port mati sampai proxy diisi benar.
-                            val b = ProxyConfig.Builder().addProxyRule("socks://127.0.0.1:9")
-                            ProxyController.getInstance().setProxyOverride(b.build(), exec) { onReady() }
-                        } else {
-                            ProxyController.getInstance().clearProxyOverride(exec) { onReady() }
-                        }
+                        // v1.3 fail-closed selalu: proxy belum diisi =
+                        // port mati, jangan pernah jalan direct.
+                        val b = ProxyConfig.Builder().addProxyRule("socks://127.0.0.1:9")
+                        ProxyController.getInstance().setProxyOverride(b.build(), exec) { onReady() }
                     } else {
                         // Skema resmi androidx ProxyConfig untuk SOCKS adalah "socks",
                         // bukan "socks5" (yang diam-diam gagal di sebagian perangkat).
                         val scheme = if (s.proxyType == "SOCKS5") "socks" else "http"
                         val b = ProxyConfig.Builder().addProxyRule("$scheme://${s.proxyHost.trim()}:${s.proxyPort}")
-                        if (!s.strictLock) b.addDirect()
+                        // v1.3 fail-closed: TIDAK ada fallback direct.
                         ProxyController.getInstance().setProxyOverride(b.build(), exec) { onReady() }
                     }
                 }
@@ -464,14 +486,13 @@ object NetworkTunnel {
                     val port = SshTunnel.localSocksPort
                     if (SshTunnel.isRunning.value && port > 0) {
                         val b = ProxyConfig.Builder().addProxyRule("socks://127.0.0.1:$port")
-                        if (!s.strictLock) b.addDirect()
-                        ProxyController.getInstance().setProxyOverride(b.build(), exec) { onReady() }
-                    } else if (s.strictLock) {
-                        // Kunci ketat: arahkan ke port mati agar IP asli tidak bocor saat SSH putus
-                        val b = ProxyConfig.Builder().addProxyRule("socks://127.0.0.1:9")
+                        // v1.3 fail-closed: TIDAK ada fallback direct.
                         ProxyController.getInstance().setProxyOverride(b.build(), exec) { onReady() }
                     } else {
-                        ProxyController.getInstance().clearProxyOverride(exec) { onReady() }
+                        // v1.3 fail-closed selalu: SSH putus = port mati,
+                        // IP asli tidak pernah bocor lewat fallback direct.
+                        val b = ProxyConfig.Builder().addProxyRule("socks://127.0.0.1:9")
+                        ProxyController.getInstance().setProxyOverride(b.build(), exec) { onReady() }
                     }
                 }
             }
@@ -486,7 +507,7 @@ object NetworkTunnel {
         if (!forceFresh) {
             val hit = cachedIp
             if (hit != null && cachedIpKey == cacheKey &&
-                System.currentTimeMillis() - cachedIpAtMs < 3 * 60 * 1000L
+                System.currentTimeMillis() - cachedIpAtMs < 10 * 60 * 1000L
             ) {
                 return@withContext hit
             }
@@ -494,8 +515,12 @@ object NetworkTunnel {
         val javaProxy = when (s.mode) {
             TunnelMode.DIRECT -> Proxy.NO_PROXY
             TunnelMode.PROXY -> {
-                if (s.proxyHost.isBlank() || s.proxyPort <= 0) Proxy.NO_PROXY
-                else Proxy(
+                if (s.proxyHost.isBlank() || s.proxyPort <= 0) {
+                    // Jangan cek IP secara direct: itu membocorkan IP asli
+                    // ke layanan pengecek dan hasilnya menyesatkan.
+                    return@withContext IpStatus(error = "Proxy belum diisi")
+                }
+                Proxy(
                     if (s.proxyType == "SOCKS5") Proxy.Type.SOCKS else Proxy.Type.HTTP,
                     InetSocketAddress(s.proxyHost.trim(), s.proxyPort)
                 )
@@ -512,9 +537,9 @@ object NetworkTunnel {
         // Primary: ipwho.is
         try {
             val conn = (URL("https://ipwho.is/").openConnection(javaProxy) as HttpURLConnection).apply {
-                connectTimeout = 8000
-                readTimeout = 8000
-                setRequestProperty("User-Agent", "Musepisu/1.0")
+                connectTimeout = 4000
+                readTimeout = 4000
+                setRequestProperty("User-Agent", "Mozilla/5.0")
             }
             val body = conn.inputStream.bufferedReader().readText()
             val obj = JSONObject(body)
@@ -538,9 +563,9 @@ object NetworkTunnel {
         // Fallback: ipinfo.io
         val fallback = try {
             val conn = (URL("https://ipinfo.io/json").openConnection(javaProxy) as HttpURLConnection).apply {
-                connectTimeout = 8000
-                readTimeout = 8000
-                setRequestProperty("User-Agent", "Musepisu/1.0")
+                connectTimeout = 4000
+                readTimeout = 4000
+                setRequestProperty("User-Agent", "Mozilla/5.0")
             }
             val obj = JSONObject(conn.inputStream.bufferedReader().readText())
             val cc = obj.optString("country", "")

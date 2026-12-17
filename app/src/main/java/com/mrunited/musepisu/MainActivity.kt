@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.webkit.WebView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -118,6 +119,15 @@ fun OnepisuDashboard(vault: CookieVault) {
 
     LaunchedEffect(Unit) {
         if (netSettings.mode == TunnelMode.SSH) requestNotifPermissionIfNeeded()
+        // Prewarm: nyalakan mesin WebView/Chromium + pasang proxy +
+        // verifikasi IP di latar belakang sejak dashboard dibuka,
+        // supaya klik akun langsung memuat halaman tanpa menunggu.
+        try {
+            val warm = WebView(context.applicationContext)
+            warm.loadUrl("about:blank")
+            warm.destroy()
+        } catch (_: Exception) {}
+        NetworkTunnel.applyToWebView(context) {}
         refreshIp()
     }
 
@@ -229,7 +239,7 @@ fun OnepisuDashboard(vault: CookieVault) {
             // v1.4 anti-bocor: kunci ketat + tunnel belum siap = jangan buka
             // akun secara direct. Sebelumnya SSH host kosong / proxy kosong
             // tetap membuka akun dengan IP asli.
-            if (netSettings.strictLock && netSettings.mode == TunnelMode.SSH &&
+            if (netSettings.mode == TunnelMode.SSH &&
                 !SshTunnel.isRunning.value
             ) {
                 Toast.makeText(
@@ -240,7 +250,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                 isSwitching = false
                 return@launch
             }
-            if (netSettings.strictLock && netSettings.mode == TunnelMode.PROXY &&
+            if (netSettings.mode == TunnelMode.PROXY &&
                 (netSettings.proxyHost.isBlank() || netSettings.proxyPort <= 0)
             ) {
                 Toast.makeText(
@@ -251,8 +261,10 @@ fun OnepisuDashboard(vault: CookieVault) {
                 isSwitching = false
                 return@launch
             }
-            vault.prepareWebViewForAccount(account.id, emptyList())
-            appState = vault.loadState()
+            withContext(Dispatchers.IO) {
+                vault.prepareWebViewForAccount(account.id, emptyList())
+            }
+            appState = withContext(Dispatchers.IO) { vault.loadState() }
             isSwitching = false
             val intent = Intent(context, BrowserActivity::class.java).apply {
                 putExtra("slot_id", account.id)
@@ -296,7 +308,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Musepisu", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
                     Text("Semua akun Muse • Satu Aplikasi", color = GoldAccent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Text("v1.2.0 • ${appState.accounts.size} slot akun tersimpan", color = TextSecondary, fontSize = 11.sp)
+                    Text("v1.3.0 • ${appState.accounts.size} slot akun tersimpan", color = TextSecondary, fontSize = 11.sp)
                 }
             }
 

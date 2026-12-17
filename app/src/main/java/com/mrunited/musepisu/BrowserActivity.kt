@@ -74,6 +74,11 @@ class BrowserActivity : ComponentActivity() {
 
         // v1.4: WebRTC bisa membocorkan IP asli di luar tunnel/proxy WebView,
         // jadi dimatikan untuk SEMUA layanan, bukan cuma Muse.
+        // Pool WebView akun terakhir: buka ulang akun yang sama = halaman
+        // langsung tampil tanpa membuat WebView & memuat ulang dari nol.
+        @Volatile var pooledWebView: WebView? = null
+        @Volatile var pooledSlotId: String = ""
+
         const val WEBRTC_OFF_JS =
             "(function(){try{window.RTCPeerConnection=undefined;" +
             "window.webkitRTCPeerConnection=undefined;" +
@@ -98,6 +103,11 @@ class BrowserActivity : ComponentActivity() {
     private var activeShieldJs: String = ""
     private var activeAcceptLang: String = "en-US,en;q=0.9"
     private var isBlockedState: Boolean = false
+    // Gate anti-bocor: true hanya setelah IP terverifikasi non-Indonesia
+    // untuk tunnel saat ini. Selama false, semua request http/https
+    // diblokir di shouldInterceptRequest (fail-closed).
+    @Volatile private var gateVerified: Boolean = false
+    @Volatile private var resumedFromPool: Boolean = false
     private var requireSystemVpnLock: Boolean = false
     private var vpnDropCallback: ConnectivityManager.NetworkCallback? = null
     private var onBlockCallback: ((String) -> Unit)? = null
@@ -138,7 +148,9 @@ class BrowserActivity : ComponentActivity() {
         slotName = intent.getStringExtra("slot_name") ?: "Musepisu Browser"
         baseUrl = intent.getStringExtra("service_url") ?: "https://www.google.com"
         isMuseTarget = baseUrl.contains("muse.ai", ignoreCase = true) || baseUrl.contains("meta.ai", ignoreCase = true)
-        antiIdEnabled = isMuseTarget && NetworkTunnel.load(this).blockIdForMuse
+        // v1.3: gate anti-Indonesia SELALU aktif untuk Muse, tidak bisa
+        // dimatikan lewat pengaturan. Fail-closed adalah bawaan.
+        antiIdEnabled = isMuseTarget
         visitedOrigins.add(vault.normalizeOrigin(baseUrl))
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -209,6 +221,46 @@ class BrowserActivity : ComponentActivity() {
 
                 fun verifyAndLoadMuse(reloadOnly: Boolean = false) {
                     val wv = mainWebView ?: return
+                    // Jalur cepat: IP non-Indonesia baru saja terverifikasi
+                    // untuk tunnel yang sama dan tunnel masih hidup ->
+                    // muat SEKARANG, verifikasi ulang di latar belakang.
+                    // Kalau verifikasi ulang gagal/Indonesia, halaman
+                    // langsung diblokir & dikosongkan.
+                    if (antiIdEnabled && !reloadOnly) {
+                        val fresh = NetworkTunnel.freshVerifiedIp(this@BrowserActivity)
+                        val mode = NetworkTunnel.load(this@BrowserActivity).mode
+                        val vpnOk = mode != com.mrunited.musepisu.data.TunnelMode.DIRECT || isSystemVpnActive()
+                        if (fresh != null && vpnOk) {
+                            gateVerified = true
+                            isBlockedState = false
+                            blockReason = null
+                            isCheckingGate = false
+                            activeCountryLabel = "${fresh.flag} ${fresh.countryCode}"
+                            activeShieldJs = buildShieldScript(fresh.countryCode)
+                            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                                try {
+                                    docScriptHandler?.remove()
+                                    docScriptHandler = WebViewCompat.addDocumentStartJavaScript(wv, activeShieldJs, setOf("*"))
+                                } catch (_: Exception) {}
+                            }
+                            NetworkTunnel.applyToWebView(this@BrowserActivity) {
+                                val alreadyThere = resumedFromPool &&
+                                    (wv.url?.contains("muse.ai") == true || wv.url?.contains("meta.ai") == true)
+                                if (!alreadyThere) {
+                                    wv.loadUrl(baseUrl, mapOf("Accept-Language" to activeAcceptLang))
+                                }
+                            }
+                            uiScope.launch {
+                                val st = NetworkTunnel.fetchCurrentIp(this@BrowserActivity, forceFresh = true)
+                                if (st.error != null || st.ip.isBlank() ||
+                                    st.countryCode.equals("ID", ignoreCase = true)) {
+                                    gateVerified = false
+                                    onBlockCallback?.invoke("Verifikasi ulang IP gagal / IP Indonesia terdeteksi.\nKoneksi Muse diputus agar IP asli tidak bocor.")
+                                }
+                            }
+                            return
+                        }
+                    }
                     if (!antiIdEnabled) {
                         NetworkTunnel.applyToWebView(this@BrowserActivity) {
                             if (reloadOnly) wv.reload() else wv.loadUrl(baseUrl)
@@ -224,16 +276,19 @@ class BrowserActivity : ComponentActivity() {
                                 val st = NetworkTunnel.fetchCurrentIp(this@BrowserActivity)
                                 isCheckingGate = false
                                 if (st.error != null || st.ip.isBlank()) {
+                                    gateVerified = false
                                     isBlockedState = true
                                     blockReason = "Gagal memverifikasi IP (${st.error ?: "offline"}).\nMuse AI diblokir otomatis agar IP asli Indonesia tidak bocor."
                                     wv.stopLoading()
                                     wv.loadUrl("about:blank")
                                 } else if (st.countryCode.equals("ID", ignoreCase = true)) {
+                                    gateVerified = false
                                     isBlockedState = true
                                     blockReason = "Terdeteksi IP Indonesia (${st.ip})!\nAkses Muse AI diblokir total.\nNyalakan VPN atau SSH luar negeri dulu."
                                     wv.stopLoading()
                                     wv.loadUrl("about:blank")
                                 } else {
+                                    gateVerified = true
                                     isBlockedState = false
                                     blockReason = null
                                     if (NetworkTunnel.load(this@BrowserActivity).mode == TunnelMode.DIRECT && isSystemVpnActive()) {
@@ -261,18 +316,34 @@ class BrowserActivity : ComponentActivity() {
                     }
                 }
 
-                // Watchdog setiap 20 detik saat Muse AI aktif
+                // Watchdog IP tiap 12 detik + penjaga tunnel tiap 1 detik.
+                // Tunnel putus = blokir SEKETIKA (bukan menunggu cek IP),
+                // lalu otomatis verifikasi & muat ulang saat tunnel balik.
                 LaunchedEffect(antiIdEnabled) {
                     if (antiIdEnabled) {
+                        var tick = 0
                         while (isActive) {
-                            delay(20_000)
-                            if (!isCheckingGate && blockReason == null) {
+                            delay(1_000)
+                            tick++
+                            val mode = NetworkTunnel.load(this@BrowserActivity).mode
+                            val tunnelDown =
+                                (mode == com.mrunited.musepisu.data.TunnelMode.SSH &&
+                                    !com.mrunited.musepisu.data.SshTunnel.isRunning.value) ||
+                                (requireSystemVpnLock && !isSystemVpnActive())
+                            if (tunnelDown && gateVerified) {
+                                gateVerified = false
+                                onBlockCallback?.invoke("Tunnel terputus!\nHalaman Muse dibekukan seketika agar IP asli tidak bocor.\nMenyambung ulang otomatis...")
+                            }
+                            if (blockReason != null && !tunnelDown && !isCheckingGate &&
+                                mode == com.mrunited.musepisu.data.TunnelMode.SSH &&
+                                com.mrunited.musepisu.data.SshTunnel.isRunning.value) {
+                                verifyAndLoadMuse(reloadOnly = false)
+                            }
+                            if (tick % 12 == 0 && !isCheckingGate && blockReason == null && gateVerified) {
                                 val st = NetworkTunnel.fetchCurrentIp(this@BrowserActivity, forceFresh = true)
                                 if (st.error != null || st.countryCode.equals("ID", ignoreCase = true)) {
-                                    isBlockedState = true
-                                    blockReason = "VPN / SSH terputus atau IP kembali ke Indonesia (${st.ip.ifBlank { "offline" }})!\nKoneksi Muse AI langsung diputus."
-                                    mainWebView?.stopLoading()
-                                    mainWebView?.loadUrl("about:blank")
+                                    gateVerified = false
+                                    onBlockCallback?.invoke("VPN / SSH terputus atau IP kembali ke Indonesia!\nKoneksi Muse AI langsung diputus.")
                                 }
                             }
                         }
@@ -347,14 +418,28 @@ class BrowserActivity : ComponentActivity() {
                         Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
                             AndroidView(
                                 factory = { ctx ->
-                                    WebView(ctx).apply {
-                                        layoutParams = ViewGroup.LayoutParams(
-                                            ViewGroup.LayoutParams.MATCH_PARENT,
-                                            ViewGroup.LayoutParams.MATCH_PARENT
-                                        )
-                                    }.also { wv ->
-                                        mainWebView = wv
-                                        setupWebView(wv, { progress = it }, { if (it.isNotBlank()) currentTitle = it })
+                                    val pooled = pooledWebView
+                                    val wv = if (pooled != null && pooledSlotId == slotId) {
+                                        pooledWebView = null
+                                        pooledSlotId = ""
+                                        resumedFromPool = true
+                                        (pooled.parent as? ViewGroup)?.removeView(pooled)
+                                        pooled.onResume()
+                                        pooled
+                                    } else {
+                                        pooled?.destroy()
+                                        pooledWebView = null
+                                        pooledSlotId = ""
+                                        WebView(ctx.applicationContext).apply {
+                                            layoutParams = ViewGroup.LayoutParams(
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                ViewGroup.LayoutParams.MATCH_PARENT
+                                            )
+                                        }
+                                    }
+                                    wv.also {
+                                        mainWebView = it
+                                        setupWebView(it, { progress = it }, { if (it.isNotBlank()) currentTitle = it })
                                         verifyAndLoadMuse(reloadOnly = false)
                                     }
                                 },
@@ -381,7 +466,13 @@ class BrowserActivity : ComponentActivity() {
                                         }.also { wv ->
                                             splitWebView = wv
                                             setupWebView(wv, {}, {})
-                                            wv.loadUrl("https://www.google.com")
+                                            // Split ikut gate yang sama: hanya
+                                            // dimuat setelah IP terverifikasi.
+                                            if (!antiIdEnabled || gateVerified) {
+                                                wv.loadUrl("https://www.google.com")
+                                            } else {
+                                                Toast.makeText(this@BrowserActivity, "Split menunggu verifikasi IP selesai.", Toast.LENGTH_SHORT).show()
+                                            }
                                         }
                                     },
                                     modifier = Modifier.fillMaxWidth().weight(0.45f)
@@ -497,22 +588,34 @@ class BrowserActivity : ComponentActivity() {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
-            allowFileAccess = true
-            allowContentAccess = true
+            allowFileAccess = false
+            allowContentAccess = false
+            allowFileAccessFromFileURLs = false
+            allowUniversalAccessFromFileURLs = false
+            cacheMode = WebSettings.LOAD_DEFAULT
+            loadsImagesAutomatically = true
+            blockNetworkImage = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                safeBrowsingEnabled = true
+            }
             useWideViewPort = true
             loadWithOverviewMode = false
-            mediaPlaybackRequiresUserGesture = false
+            mediaPlaybackRequiresUserGesture = true
             setSupportZoom(true)
             builtInZoomControls = true
             displayZoomControls = false
             setSupportMultipleWindows(true)
-            javaScriptCanOpenWindowsAutomatically = true
-            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            javaScriptCanOpenWindowsAutomatically = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             userAgentString = if (baseUrl.contains("whatsapp.com")) DESKTOP_UA else MOBILE_UA
         }
         webView.addJavascriptInterface(DownloadJsBridge(), "MusepisuDL")
 
         webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            if (antiIdEnabled && !gateVerified) {
+                Toast.makeText(this@BrowserActivity, "Download diblokir: IP belum terverifikasi (anti bocor).", Toast.LENGTH_LONG).show()
+                return@setDownloadListener
+            }
             val guessedName = URLUtil.guessFileName(url, contentDisposition, mimeType)
             if (url.startsWith("data:")) {
                 saveBase64ToDownloads(url, guessedName, mimeType ?: "application/octet-stream")
@@ -583,14 +686,24 @@ class BrowserActivity : ComponentActivity() {
                 dm.enqueue(req)
                 Toast.makeText(this@BrowserActivity, "Mengunduh ke folder Download...", Toast.LENGTH_SHORT).show()
             } catch (_: Exception) {
-                try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) {}
+                // Jangan lempar ke browser lain: keluar tunnel = bocor.
+                Toast.makeText(this@BrowserActivity, "Download gagal, coba lagi ya.", Toast.LENGTH_SHORT).show()
             }
         }
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                if (isBlockedState || (requireSystemVpnLock && !isSystemVpnActive())) {
-                    if (!isBlockedState) triggerVpnDropBlock()
+                val scheme = request?.url?.scheme?.lowercase()
+                // Fail-closed: belum terverifikasi / terblokir / VPN mati
+                // = tidak ada satu pun request http/https yang keluar.
+                if (isBlockedState || (antiIdEnabled && !gateVerified) ||
+                    (requireSystemVpnLock && !isSystemVpnActive())) {
+                    if (scheme == "http" || scheme == "https") {
+                        return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                    }
+                }
+                // Cleartext http diblokir total (anti downgrade/mixed).
+                if (scheme == "http") {
                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 }
                 return super.shouldInterceptRequest(view, request)
@@ -598,16 +711,22 @@ class BrowserActivity : ComponentActivity() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 if (isBlockedState) return true
                 val url = request?.url?.toString() ?: return false
-                if (url.startsWith("http://") || url.startsWith("https://")) {
+                if (url.startsWith("https://")) {
                     visitedOrigins.add(vault.normalizeOrigin(url))
                     return false
                 }
-                return try {
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                    true
-                } catch (_: Exception) {
-                    true
+                if (url.startsWith("http://")) {
+                    // Naikkan ke https, jangan pernah muat cleartext.
+                    view?.loadUrl("https://" + url.removePrefix("http://"))
+                    return true
                 }
+                if (url.startsWith("about:") || url.startsWith("blob:") || url.startsWith("data:")) {
+                    return false
+                }
+                // Skema eksternal (intent:, tel:, mailto:, market:, dll)
+                // DIBLOKIR: membuka aplikasi lain = keluar tunnel = bocor.
+                Toast.makeText(this@BrowserActivity, "Link eksternal diblokir demi anti-bocor IP.", Toast.LENGTH_SHORT).show()
+                return true
             }
 
             override fun onReceivedHttpAuthRequest(view: WebView?, handler: HttpAuthHandler?, host: String?, realm: String?) {
@@ -639,6 +758,13 @@ class BrowserActivity : ComponentActivity() {
         }
 
         webView.webChromeClient = object : WebChromeClient() {
+            // Semua izin web ditolak: lokasi, kamera, mikrofon, notifikasi.
+            override fun onPermissionRequest(request: PermissionRequest?) {
+                request?.deny()
+            }
+            override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback?) {
+                callback?.invoke(origin, false, false)
+            }
             override fun onProgressChanged(view: WebView?, newProgress: Int) = onProgress(newProgress)
 
             override fun onReceivedTitle(view: WebView?, title: String?) {
@@ -837,7 +963,22 @@ class BrowserActivity : ComponentActivity() {
     override fun onDestroy() {
         vpnDropCallback?.let { try { (getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(it) } catch (_: Exception) {} }
         docScriptHandler?.remove()
-        mainWebView?.destroy()
+        // Simpan WebView akun ini untuk dibuka lagi seketika (pool 1).
+        val wv = mainWebView
+        if (wv != null && !isBlockedState && slotId.isNotBlank()) {
+            try {
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                wv.onPause()
+                pooledWebView?.destroy()
+                pooledWebView = wv
+                pooledSlotId = slotId
+            } catch (_: Exception) {
+                wv.destroy()
+            }
+        } else {
+            wv?.destroy()
+        }
+        mainWebView = null
         splitWebView?.destroy()
         uiScope.cancel()
         super.onDestroy()
