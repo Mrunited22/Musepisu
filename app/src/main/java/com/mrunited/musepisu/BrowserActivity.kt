@@ -30,10 +30,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -42,6 +43,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
@@ -350,6 +352,17 @@ class BrowserActivity : ComponentActivity() {
     private fun tabLabel(label: String): String =
         if (label.startsWith("Akun Muse ")) "Muse " + label.removePrefix("Akun Muse ") else label
 
+    /** Label lingkaran tab floating: angka akun ("Akun Muse 2" -> "2"),
+     *  atau inisial nama slot user (maks 2 huruf). */
+    private fun tabCircleLabel(label: String): String {
+        val num = label.removePrefix("Akun Muse ").trim()
+        if (label.startsWith("Akun Muse ") && num.isNotEmpty() && num.all { it.isDigit() }) return num
+        val words = label.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (words.isEmpty()) return "M"
+        if (words.size == 1) return words[0].take(2).uppercase()
+        return (words[0].take(1) + words[1].take(1)).uppercase()
+    }
+
     private fun isLoginUrl(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
         val u = url.lowercase()
@@ -587,45 +600,6 @@ class BrowserActivity : ComponentActivity() {
                             }
                         }
 
-                        // Bar tab akun: tipis, persis di bawah toolbar
-                        // atas. Klik tab = pindah akun satset di
-                        // tempat, tanpa loading ulang (pool).
-                        if (!isFullscreen && tabAccounts.size > 1) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(CardWhite)
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(horizontal = 8.dp, vertical = 6.dp)
-                            ) {
-                                tabAccounts.forEach { acc ->
-                                    val active = acc.id == slotId
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .heightIn(min = 44.dp)
-                                            .widthIn(min = 64.dp, max = 150.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(if (active) AccentBlue else CardSoft)
-                                            .border(1.dp, if (active) AccentBlue else BorderSoft, RoundedCornerShape(12.dp))
-                                            .clickable { switchToAccount(acc) }
-                                            .padding(horizontal = 14.dp, vertical = 10.dp)
-                                    ) {
-                                        Text(
-                                            tabLabel(acc.label),
-                                            color = if (active) Color.White else TextSecondary,
-                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                            fontSize = 13.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
                         if (progress in 1..99) {
                             LinearProgressIndicator(
                                 progress = { progress / 100f },
@@ -692,6 +666,56 @@ class BrowserActivity : ComponentActivity() {
                                     },
                                     modifier = Modifier.fillMaxWidth().weight(0.45f)
                                 )
+                            }
+                        }
+                    }
+
+                    // Tab akun FLOATING: lingkaran kecil vertikal di
+                    // tepi kanan, melayang di atas isi WebView (overlay,
+                    // tidak mengambil ruang layout), mulai di bawah logo
+                    // home pojok kanan atas. Bulat 36dp (aktif 40dp),
+                    // jarak antar bulat rapat ~7dp, area sentuh 42dp.
+                    // Klik = pindah akun satset di tempat (pool).
+                    if (!isFullscreen && tabAccounts.size > 1) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 68.dp, end = 6.dp)
+                                .heightIn(max = 430.dp)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            tabAccounts.forEach { acc ->
+                                val active = acc.id == slotId
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clickable { switchToAccount(acc) }
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(if (active) 40.dp else 36.dp)
+                                            .shadow(if (active) 6.dp else 4.dp, CircleShape)
+                                            .clip(CircleShape)
+                                            .background(if (active) AccentBlue else CardWhite.copy(alpha = 0.94f))
+                                            .border(
+                                                if (active) 2.dp else 1.dp,
+                                                if (active) Color.White else BorderSoft,
+                                                CircleShape
+                                            )
+                                    ) {
+                                        Text(
+                                            tabCircleLabel(acc.label),
+                                            color = if (active) Color.White else TextSecondary,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = if (active) 15.sp else 13.sp,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
