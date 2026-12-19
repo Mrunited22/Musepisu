@@ -46,9 +46,9 @@ fun ServiceGroupCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(NavyCard)
-            .border(1.dp, NavyBorder, RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(24.dp))
+            .background(CardWhite)
+            .border(1.dp, BorderSoft, RoundedCornerShape(24.dp))
             .padding(12.dp)
     ) {
         Row(
@@ -73,9 +73,9 @@ fun ServiceGroupCard(
             }
             IconButton(
                 onClick = onAddSlot,
-                modifier = Modifier.size(34.dp).clip(CircleShape).border(1.5.dp, GoldAccent, CircleShape)
+                modifier = Modifier.size(34.dp).clip(CircleShape).border(1.5.dp, AccentBlue, CircleShape)
             ) {
-                Icon(Icons.Default.Add, contentDescription = "Tambah Slot", tint = GoldAccent, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.Add, contentDescription = "Tambah Slot", tint = AccentBlue, modifier = Modifier.size(18.dp))
             }
             Spacer(Modifier.width(6.dp))
             Icon(
@@ -125,9 +125,9 @@ fun AccountCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(NavyCardInner)
-            .border(1.dp, NavyBorder, RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(20.dp))
+            .background(CardSoft)
+            .border(1.dp, BorderSoft, RoundedCornerShape(20.dp))
             .padding(10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -150,7 +150,7 @@ fun AccountCard(
             Icon(
                 imageVector = Icons.Default.Star,
                 contentDescription = "Favorit",
-                tint = if (account.isFavorite) GoldAccent else NavyBorder,
+                tint = if (account.isFavorite) AccentBlue else Color(0xFFC3CFE6),
                 modifier = Modifier.size(20.dp).clickable { onToggleFav() }
             )
         }
@@ -163,7 +163,7 @@ fun AccountCard(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(18.dp))
-                    .background(Brush.horizontalGradient(listOf(CoralOrange, GoldAccent)))
+                    .background(Brush.horizontalGradient(listOf(Color(0xFFF9734F), Color(0xFF7C6CE0))))
                     .pointerInput(account.id) {
                         awaitPointerEventScope {
                             while (true) {
@@ -185,11 +185,11 @@ fun AccountCard(
                 modifier = Modifier
                     .size(34.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(NavyCard)
-                    .border(1.dp, NavyBorder, RoundedCornerShape(10.dp))
+                    .background(CardWhite)
+                    .border(1.dp, BorderSoft, RoundedCornerShape(10.dp))
                     .clickable { onMore() }
             ) {
-                Icon(Icons.Default.MoreVert, contentDescription = "Menu", tint = GoldAccent, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.MoreVert, contentDescription = "Menu", tint = AccentBlue, modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -241,7 +241,7 @@ fun NetworkTunnelDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = NavyCard,
+        containerColor = CardWhite,
         title = { Text("Jaringan: SSH & Proxy", color = TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Column(
@@ -254,8 +254,8 @@ fun NetworkTunnelDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .background(NavyCardInner)
-                        .border(1.dp, NavyBorder, RoundedCornerShape(10.dp))
+                        .background(CardSoft)
+                        .border(1.dp, BorderSoft, RoundedCornerShape(10.dp))
                         .padding(horizontal = 10.dp, vertical = 8.dp)
                 ) {
                     val info = when {
@@ -264,9 +264,9 @@ fun NetworkTunnelDialog(
                         ipStatus.ip.isNotBlank() -> "${ipStatus.flag} ${ipStatus.country} • ${ipStatus.ip}"
                         else -> "Belum dicek"
                     }
-                    Text(info, color = GoldAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    Text(info, color = AccentBlue, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                     IconButton(onClick = { onRefreshIp(current()) }, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Cek IP", tint = GoldAccent, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.Refresh, contentDescription = "Cek IP", tint = AccentBlue, modifier = Modifier.size(18.dp))
                     }
                 }
 
@@ -279,14 +279,14 @@ fun NetworkTunnelDialog(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (selected) GoldAccent else NavyCardInner)
-                                .border(1.dp, if (selected) GoldAccent else NavyBorder, RoundedCornerShape(10.dp))
+                                .background(if (selected) AccentBlue else CardSoft)
+                                .border(1.dp, if (selected) AccentBlue else BorderSoft, RoundedCornerShape(10.dp))
                                 .clickable { mode = m }
                                 .padding(vertical = 8.dp)
                         ) {
                             Text(
                                 text = m.label,
-                                color = if (selected) Color(0xFF0F172A) else TextSecondary,
+                                color = if (selected) Color.White else TextSecondary,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1
@@ -343,7 +343,7 @@ fun NetworkTunnelDialog(
                     }
                     Text(
                         "Status SSH: $sshStatus",
-                        color = if (sshRunning) Color(0xFF4ADE80) else TextSecondary,
+                        color = if (sshRunning) Color(0xFF1F9D6B) else TextSecondary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -353,8 +353,8 @@ fun NetworkTunnelDialog(
                         },
                         enabled = !sshConnecting,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (sshRunning) Color(0xFFDC2626) else GoldAccent,
-                            contentColor = if (sshRunning) Color.White else Color(0xFF0F172A)
+                            containerColor = if (sshRunning) Color(0xFFDC2626) else AccentBlue,
+                            contentColor = Color.White
                         ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -372,7 +372,7 @@ fun NetworkTunnelDialog(
                         FilterChip(selected = proxyType == "SOCKS5", onClick = { proxyType = "SOCKS5" }, label = { Text("SOCKS5") })
                         FilterChip(selected = proxyType == "HTTP", onClick = { proxyType = "HTTP" }, label = { Text("HTTP") })
                         TextButton(onClick = { proxyHost = "127.0.0.1"; proxyPort = "1080"; proxyType = "SOCKS5" }) {
-                            Text("Termux", color = GoldAccent, fontSize = 12.sp)
+                            Text("Termux", color = AccentBlue, fontSize = 12.sp)
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -414,7 +414,7 @@ fun NetworkTunnelDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(current()) }) { Text("SIMPAN", color = GoldAccent) }
+            TextButton(onClick = { onSave(current()) }) { Text("SIMPAN", color = AccentBlue) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("TUTUP", color = TextSecondary) }
@@ -426,7 +426,7 @@ fun NetworkTunnelDialog(
 fun AboutOnepisuDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = NavyCard,
+        containerColor = CardWhite,
         title = { Text("Musepisu v1.4.0", color = TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Text(
@@ -441,7 +441,7 @@ fun AboutOnepisuDialog(onDismiss: () -> Unit) {
             )
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("TUTUP", color = GoldAccent) }
+            TextButton(onClick = onDismiss) { Text("TUTUP", color = AccentBlue) }
         }
     )
 }

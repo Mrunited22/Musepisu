@@ -1,34 +1,56 @@
 package com.mrunited.musepisu.ui.theme
 
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 
-val NavyBg = Color(0xFF0B1120)
-val NavyCard = Color(0xFF131C31)
-val NavyCardInner = Color(0xFF0F172A)
-val NavyBorder = Color(0xFF233252)
-val GoldAccent = Color(0xFFFACC15)
-val AmberOrange = Color(0xFFF59E0B)
-val CoralOrange = Color(0xFFEA580C)
-val TextPrimary = Color(0xFFF8FAFC)
-val TextSecondary = Color(0xFF94A3B8)
+// v1.4 tema pastel biru-peach, suasana dibalik dari Onepisu:
+// peach di atas mengalir ke lavender lalu biru di bawah, kartu putih
+// melayang rounded besar, aksen biru lembut + lavender/mint.
+// Gradasi statis murah saja: tanpa animasi, tanpa blur, supaya
+// perpindahan akun tetap cepat dan smooth.
+val BgPastel = Color(0xFFFFE9DB)
+val CardWhite = Color(0xFFFFFFFF)
+val CardSoft = Color(0xFFF2F6FF)
+val BorderSoft = Color(0xFFD9E4F5)
+val AccentBlue = Color(0xFF4A7DE0)
+val Lavender = Color(0xFF9B8CF2)
+val MintSoft = Color(0xFF3DBE9B)
+val WarmOrange = Color(0xFFE8833A)
+val PeachDeep = Color(0xFFFF8F6B)
+val TextPrimary = Color(0xFF26324D)
+val TextSecondary = Color(0xFF5A6B8F)
 
-private val OnepisuColors = darkColorScheme(
-    primary = GoldAccent,
-    onPrimary = Color(0xFF0F172A),
-    secondary = AmberOrange,
-    background = NavyBg,
-    surface = NavyCard,
+// Gradasi latar dashboard & browser: peach -> lavender -> biru.
+val PastelGradient = Brush.verticalGradient(
+    colors = listOf(
+        Color(0xFFFFDFC9),
+        Color(0xFFF3E4F7),
+        Color(0xFFD8E9FF)
+    )
+)
+
+private val MusepisuColors = lightColorScheme(
+    primary = AccentBlue,
+    onPrimary = Color.White,
+    secondary = Lavender,
+    onSecondary = Color.White,
+    tertiary = MintSoft,
+    background = BgPastel,
+    surface = CardWhite,
+    surfaceVariant = CardSoft,
     onBackground = TextPrimary,
-    onSurface = TextPrimary
+    onSurface = TextPrimary,
+    onSurfaceVariant = TextSecondary,
+    outline = BorderSoft
 )
 
 @Composable
 fun OnepisuTheme(content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = OnepisuColors,
+        colorScheme = MusepisuColors,
         content = content
     )
 }

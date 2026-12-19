@@ -12,7 +12,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,10 +27,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -89,7 +88,7 @@ fun OnepisuDashboard(vault: CookieVault) {
     val expandedServices = remember { mutableStateMapOf<String, Boolean>() }
 
     var netSettings by remember { mutableStateOf(NetworkTunnel.load(context)) }
-    var ipStatus by remember { mutableStateOf(IpStatus(loading = true)) }
+    var ipStatus by remember { mutableStateOf(IpStatus()) }
     var lastIp by remember { mutableStateOf(NetworkTunnel.loadLastIp(context)) }
     val sshRunning by SshTunnel.isRunning
 
@@ -131,24 +130,15 @@ fun OnepisuDashboard(vault: CookieVault) {
     }
 
     LaunchedEffect(Unit) {
-        if (netSettings.mode == TunnelMode.SSH) requestNotifPermissionIfNeeded()
-        // v1.4 prewarm: mesin WebView + WebView cadangan siap dan
-        // proxy terpasang sejak dashboard dibuka, supaya klik akun
-        // langsung menampilkan/memuat halaman tanpa menunggu apa pun.
+        // v1.4 prewarm: mesin WebView + WebView cadangan siap sejak
+        // dashboard dibuka, supaya klik akun langsung menampilkan/
+        // memuat halaman tanpa menunggu apa pun.
+        // SSH OFF = nol biaya: di sini TIDAK ada auto-start SSH walau
+        // pengaturan lama tersimpan mode SSH, tidak ada cek IP,
+        // watchdog, timer, inisialisasi tunnel/proxy, atau notifikasi.
+        // SSH hanya hidup saat user menyalakannya manual di menu
+        // Jaringan; selama mati semua jalur direct.
         BrowserActivity.prewarm(context)
-        NetworkTunnel.applyToWebView(context) {}
-        refreshIp()
-        // Mode SSH tersimpan: sambungkan di latar belakang sejak
-        // dashboard, supaya saat akun diklik tunnel sudah siap.
-        // Tidak memblokir apa pun; gagal = halaman tetap jalan direct.
-        if (netSettings.mode == TunnelMode.SSH && !SshTunnel.isRunning.value &&
-            netSettings.sshHost.isNotBlank() && netSettings.sshUser.isNotBlank()
-        ) {
-            scope.launch {
-                val (ok, _) = SshTunnel.connect(netSettings, context)
-                if (ok) refreshIp()
-            }
-        }
         // Preload akun terakhir dipakai di latar belakang (setelah
         // dashboard tampil) supaya klik pertama instan. Hanya bila
         // jalur jaringan sudah pasti, supaya halaman penolakan
@@ -188,8 +178,6 @@ fun OnepisuDashboard(vault: CookieVault) {
                 // buka akun berikutnya akan connect ulang dengan yang baru.
                 SshTunnel.disconnect()
             }
-            NetworkTunnel.applyToWebView(context) {}
-            refreshIp()
         }
         val msg = when {
             net != null && !wasEncrypted ->
@@ -284,16 +272,12 @@ fun OnepisuDashboard(vault: CookieVault) {
         isSwitching = true
         scope.launch {
             // v1.4 mode bebas: klik akun = halaman tampil/muat
-            // SEKARANG. SSH mode menyala tapi tunnel belum tersambung:
-            // sambungkan di latar belakang, halaman tetap dibuka
-            // direct dulu (tidak ada tunggu, tidak ada blokir).
-            if (netSettings.mode == TunnelMode.SSH && !SshTunnel.isRunning.value &&
-                netSettings.sshHost.isNotBlank() && netSettings.sshUser.isNotBlank()
-            ) {
-                scope.launch {
-                    val (ok, _) = SshTunnel.connect(netSettings, context)
-                    if (ok) refreshIp()
-                }
+            // SEKARANG, nol tunggu. SSH hanya dipakai bila user sudah
+            // menyalakannya manual (tunnel sedang jalan); SSH mati =
+            // direct, tidak ada auto-connect yang mengganggu performa.
+            // Proxy manual yang dipilih user dipasang tanpa menunggu.
+            if (netSettings.mode == TunnelMode.PROXY) {
+                NetworkTunnel.applyToWebView(context) {}
             }
             vault.prepareWebViewForAccount(account.id, emptyList())
             appState = vault.loadState()
@@ -324,7 +308,7 @@ fun OnepisuDashboard(vault: CookieVault) {
         expandedServices[service.id] = true
     }
 
-    Surface(modifier = Modifier.fillMaxSize(), color = NavyBg) {
+    Surface(modifier = Modifier.fillMaxSize().background(PastelGradient), color = Color.Transparent) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -335,11 +319,27 @@ fun OnepisuDashboard(vault: CookieVault) {
             Spacer(Modifier.height(12.dp))
 
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Image(painter = painterResource(id = R.drawable.ic_hat_fg), contentDescription = "Musepisu Logo", modifier = Modifier.size(54.dp))
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(54.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Brush.verticalGradient(listOf(Color(0xFFFFC9A8), Color(0xFFB9CFF7))))
+                ) {
+                    Text("M", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold)
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 7.dp, end = 7.dp)
+                            .size(8.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(PeachDeep)
+                    )
+                }
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Musepisu", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
-                    Text("Semua akun Muse • Satu Aplikasi", color = GoldAccent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text("Semua akun Muse • Satu Aplikasi", color = Color(0xFF3E6FD9), fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     Text("v1.4.0 • ${appState.accounts.size} slot akun tersimpan", color = TextSecondary, fontSize = 11.sp)
                 }
             }
@@ -352,10 +352,10 @@ fun OnepisuDashboard(vault: CookieVault) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(NavyCard)
+                    .background(CardWhite)
                     .border(
                         1.dp,
-                        if (netSettings.mode != TunnelMode.DIRECT && (netSettings.mode == TunnelMode.PROXY || sshRunning)) Color(0xFF4ADE80) else NavyBorder,
+                        if (netSettings.mode != TunnelMode.DIRECT && (netSettings.mode == TunnelMode.PROXY || sshRunning)) Color(0xFF1F9D6B) else BorderSoft,
                         RoundedCornerShape(12.dp)
                     )
                     .clickable { showNetworkDialog = true }
@@ -374,7 +374,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                 }
                 Text(
                     text = ipLine,
-                    color = if (netSettings.mode != TunnelMode.DIRECT && sshRunning) Color(0xFF4ADE80) else TextPrimary,
+                    color = if (netSettings.mode != TunnelMode.DIRECT && sshRunning) Color(0xFF1F9D6B) else TextPrimary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -384,7 +384,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                 Icon(
                     imageVector = Icons.Default.Refresh,
                     contentDescription = "Refresh IP",
-                    tint = GoldAccent,
+                    tint = AccentBlue,
                     modifier = Modifier.size(18.dp).clickable { refreshIp() }
                 )
             }
@@ -396,8 +396,8 @@ fun OnepisuDashboard(vault: CookieVault) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(NavyCard)
-                        .border(1.dp, NavyBorder, RoundedCornerShape(12.dp))
+                        .background(CardWhite)
+                        .border(1.dp, BorderSoft, RoundedCornerShape(12.dp))
                         .padding(horizontal = 10.dp, vertical = 7.dp)
                 ) {
                     val place = listOf(info.city, info.country)
@@ -437,12 +437,12 @@ fun OnepisuDashboard(vault: CookieVault) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
-                    .background(NavyCard)
-                    .border(1.dp, NavyBorder, RoundedCornerShape(16.dp))
+                    .background(CardWhite)
+                    .border(1.dp, BorderSoft, RoundedCornerShape(16.dp))
                     .padding(horizontal = 6.dp, vertical = 2.dp)
             ) {
                 IconButton(onClick = { showMenuDialog = true }) {
-                    Icon(Icons.Default.Menu, contentDescription = "Menu", tint = GoldAccent)
+                    Icon(Icons.Default.Menu, contentDescription = "Menu", tint = AccentBlue)
                 }
                 TextField(
                     value = searchQuery,
@@ -456,16 +456,15 @@ fun OnepisuDashboard(vault: CookieVault) {
                         unfocusedIndicatorColor = Color.Transparent,
                         focusedTextColor = TextPrimary,
                         unfocusedTextColor = TextPrimary,
-                        cursorColor = GoldAccent
+                        cursorColor = AccentBlue
                     ),
                     modifier = Modifier.weight(1f)
                 )
                 IconButton(onClick = {
                     appState = vault.loadState()
-                    refreshIp()
-                    Toast.makeText(context, "Data & IP dimuat ulang", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Data dimuat ulang", Toast.LENGTH_SHORT).show()
                 }) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = GoldAccent)
+                    Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = AccentBlue)
                 }
             }
 
@@ -480,13 +479,13 @@ fun OnepisuDashboard(vault: CookieVault) {
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (selected) GoldAccent else Color.Transparent)
+                            .background(if (selected) AccentBlue else CardWhite.copy(alpha = 0.55f))
                             .clickable { selectedTab = idx }
                             .padding(vertical = 10.dp)
                     ) {
                         Text(
                             text = title,
-                            color = if (selected) Color(0xFF0F172A) else TextSecondary,
+                            color = if (selected) Color.White else TextSecondary,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                             fontSize = 13.sp,
                             maxLines = 1,
@@ -499,7 +498,7 @@ fun OnepisuDashboard(vault: CookieVault) {
             Spacer(Modifier.height(12.dp))
 
             if (isSwitching) {
-                LinearProgressIndicator(color = GoldAccent, trackColor = NavyCard, modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp))
+                LinearProgressIndicator(color = AccentBlue, trackColor = CardWhite, modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp))
             }
 
             val query = searchQuery.trim().lowercase()
@@ -557,21 +556,21 @@ fun OnepisuDashboard(vault: CookieVault) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             OutlinedButton(
                                 onClick = { showExportPasswordDialog = true },
-                                border = BorderStroke(1.dp, NavyBorder),
+                                border = BorderStroke(1.dp, BorderSoft),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Icon(Icons.Default.Share, contentDescription = null, tint = GoldAccent, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.Share, contentDescription = null, tint = AccentBlue, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Export Sync", color = TextPrimary, fontSize = 12.sp)
                             }
                             OutlinedButton(
                                 onClick = { importSyncLauncher.launch(arrayOf("application/json", "*/*")) },
-                                border = BorderStroke(1.dp, NavyBorder),
+                                border = BorderStroke(1.dp, BorderSoft),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Icon(Icons.Default.Add, contentDescription = null, tint = GoldAccent, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.Add, contentDescription = null, tint = AccentBlue, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Import Sync", color = TextPrimary, fontSize = 12.sp)
                             }
@@ -611,19 +610,19 @@ fun OnepisuDashboard(vault: CookieVault) {
         val svc = appState.services.find { it.id == acc.serviceId }
         AlertDialog(
             onDismissRequest = { menuTargetAccount = null },
-            containerColor = NavyCard,
+            containerColor = CardWhite,
             title = { Text(acc.label, color = TextPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("Cookie tersimpan: ${acc.cookies.size} item", color = TextSecondary, fontSize = 12.sp)
                     Spacer(Modifier.height(6.dp))
                     TextButton(onClick = { menuTargetAccount = null; renameTarget = acc }) {
-                        Icon(Icons.Default.Edit, contentDescription = null, tint = GoldAccent)
+                        Icon(Icons.Default.Edit, contentDescription = null, tint = AccentBlue)
                         Spacer(Modifier.width(8.dp))
                         Text("Ubah Nama Slot", color = TextPrimary)
                     }
                     TextButton(onClick = { menuTargetAccount = null; importCookieTarget = acc }) {
-                        Icon(Icons.Default.Add, contentDescription = null, tint = GoldAccent)
+                        Icon(Icons.Default.Add, contentDescription = null, tint = AccentBlue)
                         Spacer(Modifier.width(8.dp))
                         Text("Import Cookie (JSON / cookies.txt)", color = TextPrimary)
                     }
@@ -633,7 +632,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                         Toast.makeText(context, "Cookie disalin (${acc.cookies.size} item)", Toast.LENGTH_SHORT).show()
                         menuTargetAccount = null
                     }) {
-                        Icon(Icons.Default.Share, contentDescription = null, tint = GoldAccent)
+                        Icon(Icons.Default.Share, contentDescription = null, tint = AccentBlue)
                         Spacer(Modifier.width(8.dp))
                         Text("Export Cookie ke Clipboard", color = TextPrimary)
                     }
@@ -649,9 +648,9 @@ fun OnepisuDashboard(vault: CookieVault) {
                         }
                         menuTargetAccount = null
                     }) {
-                        Icon(Icons.Default.Refresh, contentDescription = null, tint = AmberOrange)
+                        Icon(Icons.Default.Refresh, contentDescription = null, tint = WarmOrange)
                         Spacer(Modifier.width(8.dp))
-                        Text("Reset / Bersihkan Sesi", color = AmberOrange)
+                        Text("Reset / Bersihkan Sesi", color = WarmOrange)
                     }
                     TextButton(onClick = {
                         BrowserActivity.poolEvict(acc.id)
@@ -664,7 +663,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { menuTargetAccount = null }) { Text("TUTUP", color = GoldAccent) } }
+            confirmButton = { TextButton(onClick = { menuTargetAccount = null }) { Text("TUTUP", color = AccentBlue) } }
         )
     }
 
@@ -672,7 +671,7 @@ fun OnepisuDashboard(vault: CookieVault) {
         var newLabel by remember { mutableStateOf(acc.label) }
         AlertDialog(
             onDismissRequest = { renameTarget = null },
-            containerColor = NavyCard,
+            containerColor = CardWhite,
             title = { Text("Ubah Nama Slot", color = TextPrimary) },
             text = { OutlinedTextField(value = newLabel, onValueChange = { newLabel = it }, label = { Text("Nama Slot") }, singleLine = true) },
             confirmButton = {
@@ -684,7 +683,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                         }))
                     }
                     renameTarget = null
-                }) { Text("SIMPAN", color = GoldAccent) }
+                }) { Text("SIMPAN", color = AccentBlue) }
             },
             dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("BATAL", color = TextSecondary) } }
         )
@@ -695,7 +694,7 @@ fun OnepisuDashboard(vault: CookieVault) {
         var rawCookie by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { importCookieTarget = null },
-            containerColor = NavyCard,
+            containerColor = CardWhite,
             title = { Text("Import Cookie: ${acc.label}", color = TextPrimary) },
             text = {
                 Column {
@@ -722,7 +721,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                     } catch (e: Exception) {
                         Toast.makeText(context, "Format salah: ${e.message}", Toast.LENGTH_LONG).show()
                     }
-                }) { Text("IMPORT", color = GoldAccent) }
+                }) { Text("IMPORT", color = AccentBlue) }
             },
             dismissButton = { TextButton(onClick = { importCookieTarget = null }) { Text("BATAL", color = TextSecondary) } }
         )
@@ -735,7 +734,7 @@ fun OnepisuDashboard(vault: CookieVault) {
         var errorText by remember { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { showExportPasswordDialog = false },
-            containerColor = NavyCard,
+            containerColor = CardWhite,
             title = { Text("Export Backup Terenkripsi", color = TextPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -752,7 +751,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         trailingIcon = {
                             TextButton(onClick = { showPassword = !showPassword }) {
-                                Text(if (showPassword) "Sembunyi" else "Tampil", color = GoldAccent, fontSize = 12.sp)
+                                Text(if (showPassword) "Sembunyi" else "Tampil", color = AccentBlue, fontSize = 12.sp)
                             }
                         }
                     )
@@ -778,7 +777,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                             exportSyncLauncher.launch("musepisu_sync_terenkripsi.json")
                         }
                     }
-                }) { Text("LANJUT EXPORT", color = GoldAccent) }
+                }) { Text("LANJUT EXPORT", color = AccentBlue) }
             },
             dismissButton = {
                 TextButton(onClick = { showExportPasswordDialog = false }) { Text("BATAL", color = TextSecondary) }
@@ -793,7 +792,7 @@ fun OnepisuDashboard(vault: CookieVault) {
         var isDecrypting by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { if (!isDecrypting) pendingImportEncrypted = null },
-            containerColor = NavyCard,
+            containerColor = CardWhite,
             title = { Text("Import Backup Terenkripsi", color = TextPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -810,7 +809,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         trailingIcon = {
                             TextButton(onClick = { showPassword = !showPassword }) {
-                                Text(if (showPassword) "Sembunyi" else "Tampil", color = GoldAccent, fontSize = 12.sp)
+                                Text(if (showPassword) "Sembunyi" else "Tampil", color = AccentBlue, fontSize = 12.sp)
                             }
                         }
                     )
@@ -839,7 +838,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                             }
                         }
                     }
-                ) { Text(if (isDecrypting) "MEMBUKA..." else "IMPORT", color = GoldAccent) }
+                ) { Text(if (isDecrypting) "MEMBUKA..." else "IMPORT", color = AccentBlue) }
             },
             dismissButton = {
                 TextButton(
@@ -856,7 +855,7 @@ fun OnepisuDashboard(vault: CookieVault) {
         var cat by remember { mutableStateOf(ServiceCategory.AI) }
         AlertDialog(
             onDismissRequest = { showAddServiceDialog = false },
-            containerColor = NavyCard,
+            containerColor = CardWhite,
             title = { Text("Tambah Layanan Custom", color = TextPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -878,7 +877,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                         updateAndSave(appState.copy(services = appState.services + svc, accounts = appState.accounts + slot))
                         showAddServiceDialog = false
                     }
-                }) { Text("TAMBAH", color = GoldAccent) }
+                }) { Text("TAMBAH", color = AccentBlue) }
             },
             dismissButton = { TextButton(onClick = { showAddServiceDialog = false }) { Text("BATAL", color = TextSecondary) } }
         )
@@ -887,38 +886,38 @@ fun OnepisuDashboard(vault: CookieVault) {
     if (showMenuDialog) {
         AlertDialog(
             onDismissRequest = { showMenuDialog = false },
-            containerColor = NavyCard,
+            containerColor = CardWhite,
             title = { Text("Menu Musepisu", color = TextPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Column {
                     TextButton(onClick = { showMenuDialog = false; showNetworkDialog = true }) {
-                        Icon(Icons.Default.Lock, contentDescription = null, tint = GoldAccent)
+                        Icon(Icons.Default.Lock, contentDescription = null, tint = AccentBlue)
                         Spacer(Modifier.width(8.dp))
                         Text("Jaringan: SSH Gratis & Proxy", color = TextPrimary)
                     }
                     TextButton(onClick = { showMenuDialog = false; showAddServiceDialog = true }) {
-                        Icon(Icons.Default.Add, contentDescription = null, tint = GoldAccent)
+                        Icon(Icons.Default.Add, contentDescription = null, tint = AccentBlue)
                         Spacer(Modifier.width(8.dp))
                         Text("Tambah Layanan / URL Custom", color = TextPrimary)
                     }
                     TextButton(onClick = { showMenuDialog = false; showExportPasswordDialog = true }) {
-                        Icon(Icons.Default.Share, contentDescription = null, tint = GoldAccent)
+                        Icon(Icons.Default.Share, contentDescription = null, tint = AccentBlue)
                         Spacer(Modifier.width(8.dp))
                         Text("Export Backup Sync (JSON)", color = TextPrimary)
                     }
                     TextButton(onClick = { showMenuDialog = false; importSyncLauncher.launch(arrayOf("application/json", "*/*")) }) {
-                        Icon(Icons.Default.Add, contentDescription = null, tint = GoldAccent)
+                        Icon(Icons.Default.Add, contentDescription = null, tint = AccentBlue)
                         Spacer(Modifier.width(8.dp))
                         Text("Import Backup Sync (JSON)", color = TextPrimary)
                     }
                     TextButton(onClick = { showMenuDialog = false; showAboutDialog = true }) {
-                        Icon(Icons.Default.Info, contentDescription = null, tint = GoldAccent)
+                        Icon(Icons.Default.Info, contentDescription = null, tint = AccentBlue)
                         Spacer(Modifier.width(8.dp))
                         Text("Panduan & Tentang Aplikasi", color = TextPrimary)
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showMenuDialog = false }) { Text("TUTUP", color = GoldAccent) } }
+            confirmButton = { TextButton(onClick = { showMenuDialog = false }) { Text("TUTUP", color = AccentBlue) } }
         )
     }
 
@@ -938,7 +937,6 @@ fun OnepisuDashboard(vault: CookieVault) {
                 BrowserActivity.poolClear()
                 NetworkTunnel.applyToWebView(context) {}
                 showNetworkDialog = false
-                refreshIp()
             },
             onConnectSsh = { next ->
                 NetworkTunnel.save(context, next)
@@ -952,9 +950,11 @@ fun OnepisuDashboard(vault: CookieVault) {
                 }
             },
             onDisconnectSsh = {
+                // Matikan SSH = semua berhenti bersih: tunnel tutup,
+                // foreground service stop, proxy override dibersihkan
+                // (di dalam SshTunnel.disconnect).
                 SshTunnel.disconnect()
                 BrowserActivity.poolClear()
-                refreshIp()
             },
             onRefreshIp = { next ->
                 NetworkTunnel.save(context, next)

@@ -3,16 +3,12 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Huruf M putih bersih (zona aman adaptive icon: tengah 66dp) -->
     <path
-        android:fillColor="#FACC15"
-        android:pathData="M34,54 C34,36 74,36 74,54 Z" />
+        android:fillColor="#FFFFFF"
+        android:pathData="M33,74 L33,36 L45,36 L54,53 L63,36 L75,36 L75,74 L65,74 L65,51 L54,66 L43,51 L43,74 Z" />
+    <!-- Titik spark peach -->
     <path
-        android:fillColor="#DC2626"
-        android:pathData="M34,50 L74,50 L75,56 L33,56 Z" />
-    <path
-        android:fillColor="#F59E0B"
-        android:pathData="M18,59 C18,53 90,53 90,59 C90,66 18,66 18,59 Z" />
-    <path
-        android:fillColor="#FDE047"
-        android:pathData="M21,58 C21,54 87,54 87,58 C87,62 21,62 21,58 Z" />
+        android:fillColor="#FF8F6B"
+        android:pathData="M79,24 m-5,0 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0" />
 </vector>

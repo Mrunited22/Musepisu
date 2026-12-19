@@ -359,8 +359,12 @@ class BrowserActivity : ComponentActivity() {
         browserActiveCount++
         appCtx = applicationContext
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+            statusBarStyle = SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT
+            ),
+            navigationBarStyle = SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT
+            )
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes.layoutInDisplayCutoutMode =
@@ -429,9 +433,9 @@ class BrowserActivity : ComponentActivity() {
                 }
 
                 val rootMod = if (isFullscreen) {
-                    Modifier.fillMaxSize().background(NavyBg).imePadding()
+                    Modifier.fillMaxSize().background(PastelGradient).imePadding()
                 } else {
-                    Modifier.fillMaxSize().background(NavyBg).statusBarsPadding().navigationBarsPadding().imePadding()
+                    Modifier.fillMaxSize().background(PastelGradient).statusBarsPadding().navigationBarsPadding().imePadding()
                 }
 
                 Box(modifier = rootMod) {
@@ -441,7 +445,7 @@ class BrowserActivity : ComponentActivity() {
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(NavyCard)
+                                    .background(CardWhite)
                                     .padding(horizontal = 4.dp, vertical = 4.dp)
                             ) {
                                 // Area sentuh besar (52dp) + ikon jelas:
@@ -450,14 +454,14 @@ class BrowserActivity : ComponentActivity() {
                                     modifier = Modifier
                                         .size(52.dp)
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(NavyCardInner)
+                                        .background(CardSoft)
                                         .clickable { saveCookiesAndClose() },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         Icons.Default.ArrowBack,
                                         contentDescription = "Kembali ke dashboard",
-                                        tint = GoldAccent,
+                                        tint = AccentBlue,
                                         modifier = Modifier.size(30.dp)
                                     )
                                 }
@@ -484,7 +488,7 @@ class BrowserActivity : ComponentActivity() {
                                 IconButton(onClick = {
                                     mainWebView?.reload()
                                 }, modifier = Modifier.size(48.dp)) {
-                                    Icon(Icons.Default.Refresh, contentDescription = "Reload", tint = GoldAccent, modifier = Modifier.size(26.dp))
+                                    Icon(Icons.Default.Refresh, contentDescription = "Reload", tint = AccentBlue, modifier = Modifier.size(26.dp))
                                 }
                                 IconButton(onClick = {
                                     mainWebView?.loadUrl(baseUrl)
@@ -497,8 +501,8 @@ class BrowserActivity : ComponentActivity() {
                         if (progress in 1..99) {
                             LinearProgressIndicator(
                                 progress = { progress / 100f },
-                                color = GoldAccent,
-                                trackColor = NavyBg,
+                                color = AccentBlue,
+                                trackColor = BorderSoft,
                                 modifier = Modifier.fillMaxWidth().height(2.dp)
                             )
                         }
@@ -536,9 +540,9 @@ class BrowserActivity : ComponentActivity() {
                             if (isSplit) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth().background(NavyCardInner).padding(horizontal = 10.dp, vertical = 2.dp)
+                                    modifier = Modifier.fillMaxWidth().background(CardSoft).padding(horizontal = 10.dp, vertical = 2.dp)
                                 ) {
-                                    Text("Split Google (Berbagi Sesi Cookie)", color = GoldAccent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                    Text("Split Google (Berbagi Sesi Cookie)", color = AccentBlue, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                                     IconButton(onClick = { isSplit = false }, modifier = Modifier.size(26.dp)) {
                                         Icon(Icons.Default.Close, contentDescription = "Tutup Split", tint = TextSecondary, modifier = Modifier.size(16.dp))
                                     }
@@ -569,8 +573,8 @@ class BrowserActivity : ComponentActivity() {
                                 .padding(top = 36.dp, end = 12.dp)
                                 .offset { IntOffset(pillOffsetX.roundToInt(), pillOffsetY.roundToInt()) }
                                 .clip(RoundedCornerShape(20.dp))
-                                .background(Color(0xCC0F172A))
-                                .border(1.dp, GoldAccent.copy(alpha = 0.75f), RoundedCornerShape(20.dp))
+                                .background(Color(0xE6FFFFFF))
+                                .border(1.dp, AccentBlue.copy(alpha = 0.75f), RoundedCornerShape(20.dp))
                                 .pointerInput(Unit) {
                                     detectDragGestures { change, dragAmount ->
                                         change.consume()
@@ -581,7 +585,7 @@ class BrowserActivity : ComponentActivity() {
                                 .clickable { isFullscreen = false }
                                 .padding(horizontal = 12.dp, vertical = 6.dp)
                         ) {
-                            Text("Menu ▾", color = GoldAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("Menu ▾", color = AccentBlue, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -594,12 +598,12 @@ class BrowserActivity : ComponentActivity() {
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
-                .background(if (active) GoldAccent else NavyCardInner)
-                .border(1.dp, if (active) GoldAccent else NavyBorder, RoundedCornerShape(8.dp))
+                .background(if (active) AccentBlue else CardSoft)
+                .border(1.dp, if (active) AccentBlue else BorderSoft, RoundedCornerShape(8.dp))
                 .clickable { onClick() }
                 .padding(horizontal = 11.dp, vertical = 11.dp)
         ) {
-            Text(label, color = if (active) Color(0xFF0F172A) else TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Text(label, color = if (active) Color.White else TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
         }
     }
 
