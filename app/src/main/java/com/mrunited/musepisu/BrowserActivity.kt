@@ -30,6 +30,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,6 +60,7 @@ import com.mrunited.musepisu.data.CookieVault
 import com.mrunited.musepisu.data.NetworkTunnel
 import com.mrunited.musepisu.data.SshTunnel
 import com.mrunited.musepisu.data.TunnelMode
+import com.mrunited.musepisu.model.AccountSlot
 import com.mrunited.musepisu.ui.theme.*
 import kotlinx.coroutines.*
 import kotlin.math.roundToInt
@@ -296,9 +299,12 @@ class BrowserActivity : ComponentActivity() {
     private val uiScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private val visitedOrigins = LinkedHashSet<String>()
 
-    private var slotId: String = ""
-    private var slotName: String = ""
-    private var baseUrl: String = ""
+    // State Compose: ganti tab mengubah nilai ini dan AndroidView
+    // di-key ulang, halaman akun tujuan (dari pool) langsung tampil
+    // di tempat yang sama tanpa keluar dashboard / loading ulang.
+    private var slotId by mutableStateOf("")
+    private var slotName by mutableStateOf("")
+    private var baseUrl by mutableStateOf("")
     private var currentFullscreen: Boolean = false
 
     private var mainWebView: WebView? = null
@@ -308,6 +314,19 @@ class BrowserActivity : ComponentActivity() {
     private var splitWebView: WebView? = null
     private var webrtcScriptHandlers = mutableListOf<ScriptHandler>()
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+
+    /** Akun yang tampil di bar tab: yang user pin dari dashboard.
+     *  Akun yang sedang dibuka selalu ikut tampil (aktif) walau belum
+     *  di-pin, supaya user tidak bingung sedang di akun mana. */
+    private fun loadTabAccounts(): List<AccountSlot> {
+        val state = vault.loadState()
+        val pinned = state.accounts.filter { it.isTabPinned }
+        val current = state.accounts.find { it.id == slotId }
+        return if (current != null && pinned.none { it.id == current.id }) pinned + current else pinned
+    }
+
+    private fun tabLabel(label: String): String =
+        if (label.startsWith("Akun Muse ")) "Muse " + label.removePrefix("Akun Muse ") else label
 
     private fun isLoginUrl(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
@@ -427,6 +446,54 @@ class BrowserActivity : ComponentActivity() {
                     else if (!pooledPageReady) wv.loadUrl(baseUrl)
                 }
 
+                var tabAccounts by remember { mutableStateOf(loadTabAccounts()) }
+                var switchingTab by remember { mutableStateOf(false) }
+
+                // Pindah akun lewat tab: di tempat yang sama, tanpa
+                // keluar dashboard. Cookie akun lama di-snapshot dan
+                // cookie akun tujuan di-inject lewat jalur terkunci
+                // yang sama dengan buka akun dari dashboard
+                // (prepareWebViewForAccount, Mutex), jadi sesi tidak
+                // saling menimpa. Halaman lama dibekukan (onPause)
+                // selama cookie diganti, lalu diparkir ke pool;
+                // halaman tujuan diambil dari pool = tampil seketika
+                // tanpa loading ulang.
+                fun switchToAccount(target: AccountSlot) {
+                    if (target.id == slotId || switchingTab) return
+                    val svc = vault.loadState().services.find { it.id == target.serviceId } ?: return
+                    cancelPreload()
+                    switchingTab = true
+                    isSplit = false
+                    val oldId = slotId
+                    val oldOrigins = LinkedHashSet(visitedOrigins)
+                    val oldWv = mainWebView
+                    try { oldWv?.onPause() } catch (_: Exception) {}
+                    uiScope.launch {
+                        try {
+                            vault.prepareWebViewForAccount(target.id, oldOrigins)
+                            if (oldWv != null && oldId.isNotBlank()) poolPut(oldId, oldWv)
+                            mainWebView = null
+                            resumedFromPool = false
+                            sawLoginPage = false
+                            lastPageSnapshotAt = 0L
+                            visitedOrigins.clear()
+                            visitedOrigins.add(vault.normalizeOrigin(svc.url))
+                            visitedOrigins.addAll(target.visitedOrigins)
+                            baseUrl = svc.url
+                            slotName = target.label
+                            currentTitle = target.label
+                            progress = 0
+                            isDesktop = svc.url.contains("whatsapp.com")
+                            slotId = target.id
+                            tabAccounts = loadTabAccounts()
+                        } catch (_: Exception) {
+                            try { oldWv?.onResume() } catch (_: Exception) {}
+                        } finally {
+                            switchingTab = false
+                        }
+                    }
+                }
+
                 LaunchedEffect(isFullscreen) {
                     currentFullscreen = isFullscreen
                     applySystemBars(isFullscreen)
@@ -498,6 +565,45 @@ class BrowserActivity : ComponentActivity() {
                             }
                         }
 
+                        // Bar tab akun: tipis, persis di bawah toolbar
+                        // atas. Klik tab = pindah akun satset di
+                        // tempat, tanpa loading ulang (pool).
+                        if (!isFullscreen && tabAccounts.size > 1) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(CardWhite)
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                tabAccounts.forEach { acc ->
+                                    val active = acc.id == slotId
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .heightIn(min = 44.dp)
+                                            .widthIn(min = 64.dp, max = 150.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (active) AccentBlue else CardSoft)
+                                            .border(1.dp, if (active) AccentBlue else BorderSoft, RoundedCornerShape(12.dp))
+                                            .clickable { switchToAccount(acc) }
+                                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    ) {
+                                        Text(
+                                            tabLabel(acc.label),
+                                            color = if (active) Color.White else TextSecondary,
+                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         if (progress in 1..99) {
                             LinearProgressIndicator(
                                 progress = { progress / 100f },
@@ -508,6 +614,7 @@ class BrowserActivity : ComponentActivity() {
                         }
 
                         Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                          key(slotId) {
                             AndroidView(
                                 factory = { ctx ->
                                     val pooled = poolTake(slotId)
@@ -536,6 +643,7 @@ class BrowserActivity : ComponentActivity() {
                                 },
                                 modifier = Modifier.fillMaxWidth().weight(if (isSplit) 0.55f else 1f)
                             )
+                          }
 
                             if (isSplit) {
                                 Row(

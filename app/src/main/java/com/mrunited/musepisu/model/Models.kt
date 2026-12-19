@@ -29,6 +29,8 @@ data class AccountSlot(
     val serviceId: String,
     val label: String,
     val isFavorite: Boolean = false,
+    // v1.4.1 tab akun: akun yang user pin masuk bar tab di browser.
+    val isTabPinned: Boolean = false,
     val cookies: List<CookieEntry> = emptyList(),
     val visitedOrigins: List<String> = emptyList()
 )
@@ -36,7 +38,10 @@ data class AccountSlot(
 data class AppState(
     val services: List<ServiceDef>,
     val accounts: List<AccountSlot>,
-    val activeAccountId: String? = null
+    val activeAccountId: String? = null,
+    // Sudah pernah ditentukan pilihan tab-nya (oleh user / migrasi
+    // awal). False = state lama, tab awal diisi akun yang sudah login.
+    val tabPinsSet: Boolean = false
 )
 
 object DefaultCatalog {

@@ -69,6 +69,21 @@ class CookieVault(private val context: Context) {
         else -> host
     }
 
+    /** Tab awal untuk state lama: akun yang sudah login (punya cookie
+     *  tersimpan) langsung masuk tab, maks 4 sesuai pool, supaya user
+     *  yang sudah pasang beberapa akun langsung bisa pindah satset
+     *  tanpa mengatur apa pun. Sekali ditentukan, pilihan user yang
+     *  berlaku (tabPinsSet). */
+    private fun withDefaultTabPins(state: AppState): AppState {
+        if (state.tabPinsSet) return state
+        val loggedIn = state.accounts.filter { it.cookies.isNotEmpty() }.take(4).map { it.id }.toSet()
+        if (loggedIn.isEmpty()) return state
+        return state.copy(
+            accounts = state.accounts.map { if (it.id in loggedIn) it.copy(isTabPinned = true) else it },
+            tabPinsSet = true
+        )
+    }
+
     fun loadState(): AppState {
         cachedState?.let { return it }
         if (!stateFile.exists()) {
@@ -84,8 +99,9 @@ class CookieVault(private val context: Context) {
                 loaded.services.none { it.id == def.id }
             }
             if (missingServices.isEmpty()) {
-                cachedState = loaded
-                loaded
+                val withTabs = withDefaultTabPins(loaded)
+                if (withTabs !== loaded) saveState(withTabs) else cachedState = loaded
+                withTabs
             } else {
                 val newAccounts = missingServices
                     .filter { def -> loaded.accounts.none { it.serviceId == def.id } }
@@ -97,10 +113,10 @@ class CookieVault(private val context: Context) {
                             visitedOrigins = listOf(def.url)
                         )
                     }
-                val merged = loaded.copy(
+                val merged = withDefaultTabPins(loaded.copy(
                     services = loaded.services + missingServices,
                     accounts = loaded.accounts + newAccounts
-                )
+                ))
                 saveState(merged)
                 merged
             }
@@ -152,6 +168,7 @@ class CookieVault(private val context: Context) {
             } else {
                 currentById[acc.id] = existing.copy(
                     isFavorite = existing.isFavorite || acc.isFavorite,
+                    isTabPinned = existing.isTabPinned || acc.isTabPinned,
                     // v1.4: cookie yang SUDAH ada di HP menang atas
                     // cookie dari file import. File export lama membawa
                     // cookie basi; dulu cookie import menimpa sesi yang
@@ -162,7 +179,11 @@ class CookieVault(private val context: Context) {
                 )
             }
         }
-        val next = current.copy(services = mergedServices, accounts = currentById.values.toList())
+        val next = withDefaultTabPins(current.copy(
+            services = mergedServices,
+            accounts = currentById.values.toList(),
+            tabPinsSet = current.tabPinsSet || imported.tabPinsSet
+        ))
         saveState(next)
         return SyncImportResult(next, importedNet)
     }
@@ -437,6 +458,7 @@ class CookieVault(private val context: Context) {
     private fun serializeStateJson(state: AppState): JSONObject {
         val root = JSONObject()
         root.put("activeAccountId", state.activeAccountId ?: JSONObject.NULL)
+        root.put("tabPinsSet", state.tabPinsSet)
         val svcArr = JSONArray()
         for (s in state.services) {
             svcArr.put(JSONObject().apply {
@@ -449,7 +471,8 @@ class CookieVault(private val context: Context) {
         for (a in state.accounts) {
             accArr.put(JSONObject().apply {
                 put("id", a.id); put("serviceId", a.serviceId); put("label", a.label)
-                put("isFavorite", a.isFavorite); put("visitedOrigins", JSONArray(a.visitedOrigins))
+                put("isFavorite", a.isFavorite); put("isTabPinned", a.isTabPinned)
+                put("visitedOrigins", JSONArray(a.visitedOrigins))
                 val cArr = JSONArray()
                 for (c in a.cookies) {
                     cArr.put(JSONObject().apply {
@@ -496,8 +519,8 @@ class CookieVault(private val context: Context) {
                 val co = cArr.optJSONObject(j) ?: continue
                 cookies.add(CookieEntry(co.optString("url"), co.optString("domain"), co.optString("name"), co.optString("value"), co.optString("path", "/")))
             }
-            accounts.add(AccountSlot(o.getString("id"), o.getString("serviceId"), o.getString("label"), o.optBoolean("isFavorite", false), cookies, origins))
+            accounts.add(AccountSlot(o.getString("id"), o.getString("serviceId"), o.getString("label"), o.optBoolean("isFavorite", false), o.optBoolean("isTabPinned", false), cookies, origins))
         }
-        return AppState(finalServices, accounts, activeId)
+        return AppState(finalServices, accounts, activeId, root.optBoolean("tabPinsSet", false))
     }
 }

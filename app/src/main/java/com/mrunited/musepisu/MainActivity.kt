@@ -340,7 +340,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(if (BuildConfig.IS_SECOND) "Musepisu 2" else "Musepisu", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
                     Text("Semua akun Muse • Satu Aplikasi", color = Color(0xFF3E6FD9), fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Text("v1.4.0 • ${appState.accounts.size} slot akun tersimpan", color = TextSecondary, fontSize = 11.sp)
+                    Text("v1.4.1 • ${appState.accounts.size} slot akun tersimpan", color = TextSecondary, fontSize = 11.sp)
                 }
             }
 
@@ -534,6 +534,19 @@ fun OnepisuDashboard(vault: CookieVault) {
                                     if (it.id == acc.id) it.copy(isFavorite = !it.isFavorite) else it
                                 }))
                             },
+                            onToggleTab = { acc ->
+                                updateAndSave(appState.copy(
+                                    tabPinsSet = true,
+                                    accounts = appState.accounts.map {
+                                        if (it.id == acc.id) it.copy(isTabPinned = !it.isTabPinned) else it
+                                    }
+                                ))
+                                Toast.makeText(
+                                    context,
+                                    if (acc.isTabPinned) "${acc.label} dikeluarkan dari tab" else "${acc.label} masuk tab",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
                             onMoreClick = { menuTargetAccount = it }
                         )
                     }
@@ -593,6 +606,14 @@ fun OnepisuDashboard(vault: CookieVault) {
                                             updateAndSave(appState.copy(accounts = appState.accounts.map {
                                                 if (it.id == acc.id) it.copy(isFavorite = !it.isFavorite) else it
                                             }))
+                                        },
+                                        onToggleTab = {
+                                            updateAndSave(appState.copy(
+                                                tabPinsSet = true,
+                                                accounts = appState.accounts.map {
+                                                    if (it.id == acc.id) it.copy(isTabPinned = !it.isTabPinned) else it
+                                                }
+                                            ))
                                         },
                                         onMore = { menuTargetAccount = acc }
                                     )

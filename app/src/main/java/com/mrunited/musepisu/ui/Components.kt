@@ -41,6 +41,7 @@ fun ServiceGroupCard(
     onOpenAccount: (AccountSlot) -> Unit,
     onPressDownAccount: (AccountSlot) -> Unit = {},
     onToggleFavorite: (AccountSlot) -> Unit,
+    onToggleTab: (AccountSlot) -> Unit = {},
     onMoreClick: (AccountSlot) -> Unit
 ) {
     Column(
@@ -100,6 +101,7 @@ fun ServiceGroupCard(
                                     onOpen = { onOpenAccount(acc) },
                                     onPressDown = { onPressDownAccount(acc) },
                                     onToggleFav = { onToggleFavorite(acc) },
+                                    onToggleTab = { onToggleTab(acc) },
                                     onMore = { onMoreClick(acc) }
                                 )
                             }
@@ -120,6 +122,7 @@ fun AccountCard(
     onOpen: () -> Unit,
     onPressDown: () -> Unit = {},
     onToggleFav: () -> Unit,
+    onToggleTab: () -> Unit = {},
     onMore: () -> Unit
 ) {
     Column(
@@ -191,6 +194,29 @@ fun AccountCard(
             ) {
                 Icon(Icons.Default.MoreVert, contentDescription = "Menu", tint = AccentBlue, modifier = Modifier.size(18.dp))
             }
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        // Pin ke bar tab browser: akun yang di-pin bisa dipindah
+        // satset dari dalam Muse tanpa keluar dashboard.
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 36.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (account.isTabPinned) AccentBlue else CardWhite)
+                .border(1.dp, if (account.isTabPinned) AccentBlue else BorderSoft, RoundedCornerShape(12.dp))
+                .clickable { onToggleTab() }
+                .padding(vertical = 7.dp)
+        ) {
+            Text(
+                if (account.isTabPinned) "✓ Masuk Tab" else "+ Masuk ke Tab",
+                color = if (account.isTabPinned) Color.White else TextSecondary,
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.sp
+            )
         }
     }
 }
