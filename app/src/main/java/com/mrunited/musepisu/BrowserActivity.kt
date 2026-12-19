@@ -88,6 +88,26 @@ class BrowserActivity : ComponentActivity() {
         // dikosongkan bertahap saat Android menekan memori
         // (onTrimMemory) supaya tidak bikin aplikasi dibunuh.
         private const val POOL_MAX = 4
+        // v1.4.2 Mode Hemat Baterai: pool tinggal 1 (akun sebelumnya),
+        // preload/prewarm mati. Yang kita pakai aja yang hidup.
+        @Volatile private var batterySaver: Boolean = false
+
+        @Synchronized
+        fun setBatterySaver(on: Boolean) {
+            batterySaver = on
+            if (on) {
+                cancelPreload()
+                spareWebView?.let { try { it.destroy() } catch (_: Exception) {} }
+                spareWebView = null
+                while (webViewPool.size > 1) {
+                    val eldestKey = webViewPool.keys.first()
+                    val eldest = webViewPool.remove(eldestKey)
+                    try { eldest?.destroy() } catch (_: Exception) {}
+                }
+            }
+        }
+
+        fun isBatterySaver(): Boolean = batterySaver
         private val webViewPool = LinkedHashMap<String, WebView>(8, 0.75f, true)
         @Volatile private var spareWebView: WebView? = null
         @Volatile private var appCtx: Context? = null
@@ -97,6 +117,7 @@ class BrowserActivity : ComponentActivity() {
         private val bgScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
         private fun effectivePoolMax(): Int {
+            if (batterySaver) return 1
             val ctx = appCtx ?: return POOL_MAX
             return try {
                 val am = ctx.getSystemService(Context.ACTIVITY_SERVICE)
@@ -184,6 +205,7 @@ class BrowserActivity : ComponentActivity() {
             try {
                 val ctx = context.applicationContext
                 appCtx = ctx
+                if (batterySaver) return
                 if (spareWebView == null) {
                     spareWebView = WebView(ctx).apply {
                         layoutParams = ViewGroup.LayoutParams(
@@ -224,7 +246,7 @@ class BrowserActivity : ComponentActivity() {
          *   halaman penolakan wilayah tidak nyangkut di pool.
          */
         fun preloadAccount(context: Context, vault: CookieVault, slotId: String, url: String) {
-            if (slotId.isBlank() || poolContains(slotId) || preloadSlotId == slotId) return
+            if (batterySaver || slotId.isBlank() || poolContains(slotId) || preloadSlotId == slotId) return
             val ctx = context.applicationContext
             appCtx = ctx
             bgScope.launch {

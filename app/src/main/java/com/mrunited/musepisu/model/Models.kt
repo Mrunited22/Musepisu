@@ -41,7 +41,9 @@ data class AppState(
     val activeAccountId: String? = null,
     // Sudah pernah ditentukan pilihan tab-nya (oleh user / migrasi
     // awal). False = state lama, tab awal diisi akun yang sudah login.
-    val tabPinsSet: Boolean = false
+    val tabPinsSet: Boolean = false,
+    // v1.4.2 Mode Hemat Baterai: hanya akun yang dipakai yang hidup.
+    val batterySaver: Boolean = false
 )
 
 object DefaultCatalog {

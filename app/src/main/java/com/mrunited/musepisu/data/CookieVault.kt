@@ -182,7 +182,8 @@ class CookieVault(private val context: Context) {
         val next = withDefaultTabPins(current.copy(
             services = mergedServices,
             accounts = currentById.values.toList(),
-            tabPinsSet = current.tabPinsSet || imported.tabPinsSet
+            tabPinsSet = current.tabPinsSet || imported.tabPinsSet,
+            batterySaver = current.batterySaver || imported.batterySaver
         ))
         saveState(next)
         return SyncImportResult(next, importedNet)
@@ -459,6 +460,7 @@ class CookieVault(private val context: Context) {
         val root = JSONObject()
         root.put("activeAccountId", state.activeAccountId ?: JSONObject.NULL)
         root.put("tabPinsSet", state.tabPinsSet)
+        root.put("batterySaver", state.batterySaver)
         val svcArr = JSONArray()
         for (s in state.services) {
             svcArr.put(JSONObject().apply {
@@ -521,6 +523,6 @@ class CookieVault(private val context: Context) {
             }
             accounts.add(AccountSlot(o.getString("id"), o.getString("serviceId"), o.getString("label"), o.optBoolean("isFavorite", false), o.optBoolean("isTabPinned", false), cookies, origins))
         }
-        return AppState(finalServices, accounts, activeId, root.optBoolean("tabPinsSet", false))
+        return AppState(finalServices, accounts, activeId, root.optBoolean("tabPinsSet", false), root.optBoolean("batterySaver", false))
     }
 }

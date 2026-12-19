@@ -138,7 +138,8 @@ fun OnepisuDashboard(vault: CookieVault) {
         // watchdog, timer, inisialisasi tunnel/proxy, atau notifikasi.
         // SSH hanya hidup saat user menyalakannya manual di menu
         // Jaringan; selama mati semua jalur direct.
-        BrowserActivity.prewarm(context)
+        BrowserActivity.setBatterySaver(appState.batterySaver)
+        if (!appState.batterySaver) BrowserActivity.prewarm(context)
         // Preload akun terakhir dipakai di latar belakang (setelah
         // dashboard tampil) supaya klik pertama instan. Hanya bila
         // jalur jaringan sudah pasti, supaya halaman penolakan
@@ -156,7 +157,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                 TunnelMode.SSH -> SshTunnel.isRunning.value
                 TunnelMode.PROXY -> net.proxyHost.isNotBlank() && net.proxyPort > 0
             }
-            if (routeReady) {
+            if (routeReady && !state.batterySaver) {
                 BrowserActivity.preloadAccount(context, vault, account.id, svc.url)
             }
         }
@@ -164,6 +165,7 @@ fun OnepisuDashboard(vault: CookieVault) {
 
     fun applyImportResult(result: SyncImportResult, wasEncrypted: Boolean) {
         appState = result.state
+        BrowserActivity.setBatterySaver(result.state.batterySaver)
         // Cookie/pengaturan berubah hasil import: halaman pool lama
         // jangan ditampilkan lagi.
         BrowserActivity.poolClear()
@@ -340,7 +342,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(if (BuildConfig.IS_SECOND) "Musepisu 2" else "Musepisu", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
                     Text("Semua akun Muse • Satu Aplikasi", color = Color(0xFF3E6FD9), fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Text("v1.4.1 • ${appState.accounts.size} slot akun tersimpan", color = TextSecondary, fontSize = 11.sp)
+                    Text("v1.4.2 • ${appState.accounts.size} slot akun tersimpan", color = TextSecondary, fontSize = 11.sp)
                 }
             }
 
@@ -428,6 +430,41 @@ fun OnepisuDashboard(vault: CookieVault) {
                         fontSize = 11.sp
                     )
                 }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // v1.4.2 Mode Hemat Baterai: yang kita pakai aja yang hidup.
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(CardWhite)
+                    .border(1.dp, if (appState.batterySaver) Color(0xFF1F9D6B) else BorderSoft, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Mode Hemat Baterai", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (appState.batterySaver) "Nyala: hanya akun yang dipakai yang hidup. Pindah tab bisa muat sebentar, baterai lebih awet."
+                        else "Mati: tab instan, 4 akun tetap hidup di belakang.",
+                        color = TextSecondary, fontSize = 11.sp
+                    )
+                }
+                Switch(
+                    checked = appState.batterySaver,
+                    onCheckedChange = { on ->
+                        updateAndSave(appState.copy(batterySaver = on))
+                        BrowserActivity.setBatterySaver(on)
+                        Toast.makeText(
+                            context,
+                            if (on) "Mode Hemat Baterai nyala. Akun lain tidur, sesi tetap aman."
+                            else "Mode Hemat Baterai mati. Tab kembali instan.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                )
             }
 
             Spacer(Modifier.height(10.dp))
