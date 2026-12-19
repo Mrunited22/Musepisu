@@ -28,11 +28,17 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Build Release APK
+      - name: Build Release APKs (Musepisu + Musepisu 2)
         run: gradle assembleRelease --no-daemon
 
-      - name: Upload APK Artifact
+      - name: Upload Musepisu Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Musepisu-release-apk
-          path: app/build/outputs/apk/release/app-release.apk
+          path: app/build/outputs/apk/utama/release/app-utama-release.apk
+
+      - name: Upload Musepisu 2 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Musepisu2-release-apk
+          path: app/build/outputs/apk/kedua/release/app-kedua-release.apk
