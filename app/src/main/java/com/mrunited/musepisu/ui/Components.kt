@@ -17,6 +17,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -37,6 +39,7 @@ fun ServiceGroupCard(
     onToggleExpand: () -> Unit,
     onAddSlot: () -> Unit,
     onOpenAccount: (AccountSlot) -> Unit,
+    onPressDownAccount: (AccountSlot) -> Unit = {},
     onToggleFavorite: (AccountSlot) -> Unit,
     onMoreClick: (AccountSlot) -> Unit
 ) {
@@ -95,6 +98,7 @@ fun ServiceGroupCard(
                                     badgeColor = Color(service.badgeColorHex),
                                     badgeLetter = service.name.take(1).uppercase(),
                                     onOpen = { onOpenAccount(acc) },
+                                    onPressDown = { onPressDownAccount(acc) },
                                     onToggleFav = { onToggleFavorite(acc) },
                                     onMore = { onMoreClick(acc) }
                                 )
@@ -114,6 +118,7 @@ fun AccountCard(
     badgeColor: Color,
     badgeLetter: String,
     onOpen: () -> Unit,
+    onPressDown: () -> Unit = {},
     onToggleFav: () -> Unit,
     onMore: () -> Unit
 ) {
@@ -159,6 +164,16 @@ fun AccountCard(
                     .weight(1f)
                     .clip(RoundedCornerShape(18.dp))
                     .background(Brush.horizontalGradient(listOf(CoralOrange, GoldAccent)))
+                    .pointerInput(account.id) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                if (event.changes.any { it.pressed && !it.previousPressed }) {
+                                    onPressDown()
+                                }
+                            }
+                        }
+                    }
                     .clickable { onOpen() }
                     .padding(vertical = 8.dp)
             ) {
@@ -200,9 +215,6 @@ fun NetworkTunnelDialog(
     var sshPort by remember { mutableStateOf(initial.sshPort.toString()) }
     var sshUser by remember { mutableStateOf(initial.sshUser) }
     var sshPass by remember { mutableStateOf(initial.sshPass) }
-    var strictLock by remember { mutableStateOf(initial.strictLock) }
-    var blockIdForMuse by remember { mutableStateOf(initial.blockIdForMuse) }
-    var allowThirdPartyCookies by remember { mutableStateOf(initial.allowThirdPartyCookies) }
 
     val sshRunning by SshTunnel.isRunning
     val sshConnecting by SshTunnel.isConnecting
@@ -219,9 +231,12 @@ fun NetworkTunnelDialog(
         sshPort = sshPort.toIntOrNull() ?: 22,
         sshUser = sshUser.trim(),
         sshPass = sshPass,
-        strictLock = strictLock,
-        blockIdForMuse = blockIdForMuse,
-        allowThirdPartyCookies = allowThirdPartyCookies
+        // v1.4 mode bebas: tidak ada gerbang IP / kunci ketat, cookie
+        // pihak ketiga selalu menyala. Field ditulis netral supaya
+        // format export/import tetap sama.
+        strictLock = false,
+        blockIdForMuse = false,
+        allowThirdPartyCookies = true
     )
 
     AlertDialog(
@@ -282,13 +297,15 @@ fun NetworkTunnelDialog(
 
                 if (mode == TunnelMode.DIRECT) {
                     Text(
-                        "Menggunakan koneksi normal HP atau VPN sistem yang sedang aktif.",
+                        "SSH mati: halaman jalan direct memakai koneksi normal HP. " +
+                            "Muse bisa menolak wilayah bila IP Indonesia; nyalakan SSH bila itu terjadi.",
                         color = TextSecondary,
                         fontSize = 12.sp
                     )
                 } else if (mode == TunnelMode.SSH) {
                     Text(
-                        "Isi akun SSH (Port 22 / Dropbear 143) dari situs SSH gratis 3/7 hari:",
+                        "SSH opsional. Isi akun SSH (Port 22 / Dropbear 143) dari situs SSH gratis 3/7 hari. " +
+                            "SSH menyala = halaman lewat tunnel; SSH putus = halaman tetap jalan direct dan menyambung ulang otomatis.",
                         color = TextSecondary,
                         fontSize = 11.sp
                     )
@@ -394,31 +411,6 @@ fun NetworkTunnelDialog(
                     }
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Anti-Indonesia Khusus Muse AI", color = GoldAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        Text("Blokir jika IP ID + samarkan zona waktu & WebRTC", color = TextSecondary, fontSize = 10.sp)
-                    }
-                    Switch(checked = blockIdForMuse, onCheckedChange = { blockIdForMuse = it })
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Cookie Pihak Ketiga", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        Text("Mati = pelacak antar-situs diblokir. Nyalakan hanya jika ada login yang gagal.", color = TextSecondary, fontSize = 10.sp)
-                    }
-                    Switch(checked = allowThirdPartyCookies, onCheckedChange = { allowThirdPartyCookies = it })
-                }
-
-                if (mode != TunnelMode.DIRECT) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Kunci Ketat (Anti Bocor IP)", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            Text("Blokir koneksi jika SSH/Proxy putus", color = TextSecondary, fontSize = 10.sp)
-                        }
-                        Switch(checked = strictLock, onCheckedChange = { strictLock = it })
-                    }
-                }
             }
         },
         confirmButton = {
@@ -435,14 +427,14 @@ fun AboutOnepisuDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = NavyCard,
-        title = { Text("Musepisu v1.1.0", color = TextPrimary, fontWeight = FontWeight.Bold) },
+        title = { Text("Musepisu v1.4.0", color = TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Text(
                 text = "Semua akun Muse dalam satu aplikasi, fokus Muse saja.\n\n" +
-                    "• Multi-Akun Muse: 9 slot akun Muse siap pakai, klik + untuk menambah slot.\n\n" +
-                    "• Indikator IP & Built-in SSH: Lihat negara & IP aktif langsung di header, atau tempel akun SSH gratis 3/7 hari (Port 22) di menu Jaringan.\n\n" +
+                    "• Multi-Akun Muse: 9 slot akun Muse siap pakai, klik + untuk menambah slot. Akun terakhir tetap hidup di latar belakang, jadi pindah akun terasa instan.\n\n" +
+                    "• Mode Bebas + SSH Opsional: klik akun langsung membuka halaman, tanpa pemeriksaan IP dan tanpa blokir. SSH menyala = lewat tunnel, SSH mati/putus = direct (Muse bisa menolak wilayah IP Indonesia). Atur di menu Jaringan.\n\n" +
                     "• Fullscreen & Split Screen: Di dalam browser, tekan tombol Full untuk layar penuh 100% atau Split untuk Google 55%/45%.\n\n" +
-                    "• Sync Offline: Export Sync kini terenkripsi password dan ikut membawa pengaturan SSH, jadi pindah HP tinggal Import dan masukkan password. File lama tanpa password tetap bisa diimport.",
+                    "• Sync Offline: Export Sync terenkripsi password dan ikut membawa pengaturan SSH, jadi pindah HP tinggal Import dan masukkan password. File lama tanpa password tetap bisa diimport.",
                 color = TextSecondary,
                 fontSize = 13.sp,
                 lineHeight = 19.sp

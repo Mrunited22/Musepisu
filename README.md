@@ -1,16 +1,22 @@
 # Musepisu
 
 Aplikasi Android fokus Muse saja: banyak akun Muse dalam satu aplikasi,
-tanpa layanan lain. Fork dari Onepisu v1.4.
+tanpa layanan lain. Fork dari Onepisu.
 
 ## Fitur
 
 - 9 slot akun Muse siap pakai (bisa ditambah), cookie tiap akun tersimpan terpisah
-- Tunnel SSH bawaan + proxy manual, Strict Lock anti bocor IP
-- Gerbang anti-IP-Indonesia untuk Muse + watchdog 20 detik
-- Cookie pihak ketiga mati secara bawaan (ada tombol untuk menyalakan lagi)
-- WebRTC mati, download lewat tunnel, backup & cleartext traffic dimatikan
-- Cek IP disimpan 3 menit biar pindah akun Muse lebih cepat
+- v1.4 mode bebas ngebut: klik akun langsung membuka halaman, tanpa
+  pemeriksaan IP dan tanpa blokir. Pool 4 WebView akun terakhir +
+  prewarm + preload akun terakhir, pindah akun terasa instan
+- SSH bawaan opsional (saklar manual) + proxy manual: SSH menyala =
+  lewat tunnel, SSH mati/putus = direct dan menyambung ulang otomatis
+  di latar belakang. Catatan: saat direct dengan IP Indonesia, Muse
+  bisa menolak wilayah
+- Cookie pihak ketiga menyala, WebRTC mati, download lewat tunnel
+  saat tunnel terhubung, backup & cleartext traffic dimatikan
+- Export/Import Sync terenkripsi password, ikut membawa pengaturan SSH;
+  file lama tetap bisa diimport, import hanya mengisi cookie yang kosong
 - Identitas browser Pixel 8
 
 ## Install

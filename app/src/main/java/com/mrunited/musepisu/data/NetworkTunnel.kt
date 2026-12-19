@@ -42,13 +42,16 @@ data class NetSettings(
     val sshPort: Int = 22,
     val sshUser: String = "",
     val sshPass: String = "",
-    val strictLock: Boolean = true,
-    val blockIdForMuse: Boolean = true,
-    // v1.4 anti-lacak: cookie pihak ketiga mati secara bawaan.
-    // WebView hanya bisa semua-atau-tidak per WebView (tidak ada izin
-    // per-domain login), jadi ini saklar manual: nyalakan hanya jika
-    // ada login yang gagal gara-gara cookie pihak ketiga diblokir.
-    val allowThirdPartyCookies: Boolean = false
+    // v1.4 mode bebas (keputusan user 2026-12-19): gerbang anti-IP-
+    // Indonesia dan Kunci Ketat DIHAPUS. Tiga field ini dipertahankan
+    // hanya supaya file export/import lama tetap terbaca; nilainya
+    // tidak lagi menegakkan apa pun. SSH murni saklar manual opsional:
+    // nyala = lewat tunnel, mati/putus = direct, halaman tetap jalan.
+    val strictLock: Boolean = false,
+    val blockIdForMuse: Boolean = false,
+    // Cookie pihak ketiga selalu menyala sejak v1.4 (sesi login lintas
+    // domain tidak putus, tidak ada lagi login ulang gara-gara ini).
+    val allowThirdPartyCookies: Boolean = true
 )
 
 data class IpStatus(
@@ -62,9 +65,8 @@ data class IpStatus(
     val error: String? = null
 )
 
-// IP luar negeri terakhir yang berhasil terdeteksi. Tetap ditampilkan di
-// dashboard walau SSH/VPN mati, dan zona waktunya yang dikunci di halaman
-// Muse sampai IP baru terdeteksi (biar sidik jari tidak berubah-ubah).
+// IP terakhir yang berhasil terdeteksi, ditampilkan di dashboard
+// sebagai info saja (v1.4: tidak ada lagi penguncian zona waktu).
 data class LastIpInfo(
     val ip: String,
     val country: String,
@@ -156,7 +158,12 @@ object SshTunnel {
         reconnecting = false
         disconnectInternal()
         statusText.value = "Terputus"
-        appContext?.let { TunnelKeepAliveService.stop(it) }
+        appContext?.let { ctx ->
+            TunnelKeepAliveService.stop(ctx)
+            // Arahkan WebView kembali direct supaya halaman yang sedang
+            // terbuka tetap jalan, tidak nyangkut ke port SOCKS mati.
+            NetworkTunnel.applyToWebView(ctx) {}
+        }
     }
 
     // Pantau sesi SSH: kalau server memutus diam-diam, tutup socket lokal
@@ -206,8 +213,11 @@ object SshTunnel {
             }
             reconnecting = false
             if (!restored && !manualDisconnect) {
-                statusText.value = "SSH terputus, sambung ulang gagal. Hubungkan manual di menu Jaringan."
-                appContext?.let { TunnelKeepAliveService.stop(it) }
+                statusText.value = "SSH terputus, sambung ulang gagal. Halaman jalan direct; hubungkan manual di menu Jaringan."
+                appContext?.let { ctx ->
+                    TunnelKeepAliveService.stop(ctx)
+                    NetworkTunnel.applyToWebView(ctx) {}
+                }
             }
         }
     }
@@ -234,7 +244,12 @@ object SshTunnel {
         if (isRunning.value) {
             isRunning.value = false
             localSocksPort = 0
-            statusText.value = "Koneksi SSH terputus"
+            statusText.value = "Koneksi SSH terputus, menyambung ulang..."
+            // v1.4: tunnel putus TIDAK memblank/memblokir halaman.
+            // WebView langsung dialihkan direct selagi reconnect jalan
+            // di latar belakang; saat tunnel balik, connectInternal
+            // memasang lagi proxy ke port SOCKS yang baru.
+            appContext?.let { NetworkTunnel.applyToWebView(it) {} }
             scheduleReconnect()
         }
     }
@@ -328,8 +343,8 @@ object SshTunnel {
 object NetworkTunnel {
     private const val PREF = "musepisu_net"
 
-    // Cache hasil cek IP sukses (non-Indonesia) 3 menit, biar pindah akun
-    // Muse tidak cek IP ulang tiap buka. Watchdog tetap pakai forceFresh.
+    // Cache hasil cek IP sukses 10 menit untuk pill dashboard, biar
+    // tidak cek IP ulang tiap dashboard dibuka. Info saja, bukan gate.
     @Volatile private var cachedIp: IpStatus? = null
     @Volatile private var cachedIpKey: String = ""
     @Volatile private var cachedIpAtMs: Long = 0L
@@ -342,21 +357,6 @@ object NetworkTunnel {
 
     // Kartu IP & zona waktu terakhir (persisten, tampil walau SSH mati).
     val lastIpInfo = mutableStateOf<LastIpInfo?>(null)
-
-    // Hasil verifikasi IP non-Indonesia yang masih segar untuk mode
-    // tunnel saat ini, atau null. Dipakai jalur cepat BrowserActivity:
-    // halaman langsung dimuat, verifikasi ulang jalan di latar belakang.
-    fun freshVerifiedIp(context: Context, maxAgeMs: Long = 10 * 60 * 1000L): IpStatus? {
-        val s = load(context)
-        if (s.mode == TunnelMode.SSH && !SshTunnel.isRunning.value) return null
-        if (s.mode == TunnelMode.PROXY && (s.proxyHost.isBlank() || s.proxyPort <= 0)) return null
-        val hit = cachedIp ?: return null
-        if (cachedIpKey != ipCacheKey(s)) return null
-        if (System.currentTimeMillis() - cachedIpAtMs > maxAgeMs) return null
-        if (hit.error != null || hit.ip.isBlank() ||
-            hit.countryCode.equals("ID", ignoreCase = true)) return null
-        return hit
-    }
 
     fun loadLastIp(context: Context): LastIpInfo? {
         val sp = context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
@@ -399,9 +399,7 @@ object NetworkTunnel {
     }
 
     private fun cacheIpIfGood(context: Context, key: String, st: IpStatus): IpStatus {
-        if (st.error == null && st.ip.isNotBlank() &&
-            !st.countryCode.equals("ID", ignoreCase = true)
-        ) {
+        if (st.error == null && st.ip.isNotBlank()) {
             cachedIp = st
             cachedIpKey = key
             cachedIpAtMs = System.currentTimeMillis()
@@ -425,9 +423,10 @@ object NetworkTunnel {
             sshPort = sp.getInt("sshPort", 22),
             sshUser = sp.getString("sshUser", "") ?: "",
             sshPass = sp.getString("sshPass", "") ?: "",
-            strictLock = sp.getBoolean("strictLock", true),
-            blockIdForMuse = sp.getBoolean("blockIdForMuse", true),
-            allowThirdPartyCookies = sp.getBoolean("allowThirdPartyCookies", false)
+            // Nilai lama di penyimpanan dinetralkan (lihat NetSettings).
+            strictLock = false,
+            blockIdForMuse = false,
+            allowThirdPartyCookies = true
         )
     }
 
@@ -469,30 +468,34 @@ object NetworkTunnel {
                 }
                 TunnelMode.PROXY -> {
                     if (s.proxyHost.isBlank() || s.proxyPort <= 0) {
-                        // v1.3 fail-closed selalu: proxy belum diisi =
-                        // port mati, jangan pernah jalan direct.
-                        val b = ProxyConfig.Builder().addProxyRule("socks://127.0.0.1:9")
-                        ProxyController.getInstance().setProxyOverride(b.build(), exec) { onReady() }
+                        // v1.4 mode bebas: proxy belum diisi = direct,
+                        // halaman tetap dimuat, tidak ada blokir.
+                        ProxyController.getInstance().clearProxyOverride(exec) { onReady() }
                     } else {
                         // Skema resmi androidx ProxyConfig untuk SOCKS adalah "socks",
                         // bukan "socks5" (yang diam-diam gagal di sebagian perangkat).
                         val scheme = if (s.proxyType == "SOCKS5") "socks" else "http"
-                        val b = ProxyConfig.Builder().addProxyRule("$scheme://${s.proxyHost.trim()}:${s.proxyPort}")
-                        // v1.3 fail-closed: TIDAK ada fallback direct.
+                        val b = ProxyConfig.Builder()
+                            .addProxyRule("$scheme://${s.proxyHost.trim()}:${s.proxyPort}")
+                            // Proxy mati di tengah jalan = fallback direct,
+                            // halaman tidak blank.
+                            .addDirect()
                         ProxyController.getInstance().setProxyOverride(b.build(), exec) { onReady() }
                     }
                 }
                 TunnelMode.SSH -> {
                     val port = SshTunnel.localSocksPort
                     if (SshTunnel.isRunning.value && port > 0) {
-                        val b = ProxyConfig.Builder().addProxyRule("socks://127.0.0.1:$port")
-                        // v1.3 fail-closed: TIDAK ada fallback direct.
+                        val b = ProxyConfig.Builder()
+                            .addProxyRule("socks://127.0.0.1:$port")
+                            // Tunnel putus di tengah jalan = fallback
+                            // direct selagi reconnect otomatis berjalan.
+                            .addDirect()
                         ProxyController.getInstance().setProxyOverride(b.build(), exec) { onReady() }
                     } else {
-                        // v1.3 fail-closed selalu: SSH putus = port mati,
-                        // IP asli tidak pernah bocor lewat fallback direct.
-                        val b = ProxyConfig.Builder().addProxyRule("socks://127.0.0.1:9")
-                        ProxyController.getInstance().setProxyOverride(b.build(), exec) { onReady() }
+                        // SSH mati/belum tersambung = direct. Klik akun
+                        // langsung memuat halaman, nol tunggu gate.
+                        ProxyController.getInstance().clearProxyOverride(exec) { onReady() }
                     }
                 }
             }
@@ -516,10 +519,10 @@ object NetworkTunnel {
             TunnelMode.DIRECT -> Proxy.NO_PROXY
             TunnelMode.PROXY -> {
                 if (s.proxyHost.isBlank() || s.proxyPort <= 0) {
-                    // Jangan cek IP secara direct: itu membocorkan IP asli
-                    // ke layanan pengecek dan hasilnya menyesatkan.
-                    return@withContext IpStatus(error = "Proxy belum diisi")
-                }
+                    // Proxy belum diisi: cek IP direct apa adanya
+                    // (pill dashboard info saja, bukan gate).
+                    Proxy.NO_PROXY
+                } else
                 Proxy(
                     if (s.proxyType == "SOCKS5") Proxy.Type.SOCKS else Proxy.Type.HTTP,
                     InetSocketAddress(s.proxyHost.trim(), s.proxyPort)
@@ -529,7 +532,8 @@ object NetworkTunnel {
                 if (SshTunnel.isRunning.value && SshTunnel.localSocksPort > 0) {
                     Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", SshTunnel.localSocksPort))
                 } else {
-                    return@withContext IpStatus(error = "SSH belum terhubung")
+                    // SSH mati: tampilkan IP direct apa adanya.
+                    Proxy.NO_PROXY
                 }
             }
         }

@@ -4,8 +4,8 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.content.ComponentCallbacks2
 import android.os.Bundle
-import android.webkit.WebView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -45,6 +45,7 @@ import com.mrunited.musepisu.model.*
 import com.mrunited.musepisu.ui.*
 import com.mrunited.musepisu.ui.theme.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -53,6 +54,18 @@ import java.util.Locale
 import java.util.UUID
 
 class MainActivity : ComponentActivity() {
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // Tekanan memori: kosongkan pool WebView bertahap.
+        BrowserActivity.trimPool(level)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        BrowserActivity.trimPool(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val vault = CookieVault(this)
@@ -119,20 +132,51 @@ fun OnepisuDashboard(vault: CookieVault) {
 
     LaunchedEffect(Unit) {
         if (netSettings.mode == TunnelMode.SSH) requestNotifPermissionIfNeeded()
-        // Prewarm: nyalakan mesin WebView/Chromium + pasang proxy +
-        // verifikasi IP di latar belakang sejak dashboard dibuka,
-        // supaya klik akun langsung memuat halaman tanpa menunggu.
-        try {
-            val warm = WebView(context.applicationContext)
-            warm.loadUrl("about:blank")
-            warm.destroy()
-        } catch (_: Exception) {}
+        // v1.4 prewarm: mesin WebView + WebView cadangan siap dan
+        // proxy terpasang sejak dashboard dibuka, supaya klik akun
+        // langsung menampilkan/memuat halaman tanpa menunggu apa pun.
+        BrowserActivity.prewarm(context)
         NetworkTunnel.applyToWebView(context) {}
         refreshIp()
+        // Mode SSH tersimpan: sambungkan di latar belakang sejak
+        // dashboard, supaya saat akun diklik tunnel sudah siap.
+        // Tidak memblokir apa pun; gagal = halaman tetap jalan direct.
+        if (netSettings.mode == TunnelMode.SSH && !SshTunnel.isRunning.value &&
+            netSettings.sshHost.isNotBlank() && netSettings.sshUser.isNotBlank()
+        ) {
+            scope.launch {
+                val (ok, _) = SshTunnel.connect(netSettings, context)
+                if (ok) refreshIp()
+            }
+        }
+        // Preload akun terakhir dipakai di latar belakang (setelah
+        // dashboard tampil) supaya klik pertama instan. Hanya bila
+        // jalur jaringan sudah pasti, supaya halaman penolakan
+        // wilayah tidak nyangkut di pool: direct, SSH sudah
+        // terhubung, atau proxy terisi.
+        scope.launch {
+            delay(800)
+            val state = vault.loadState()
+            val activeId = state.activeAccountId ?: return@launch
+            val account = state.accounts.find { it.id == activeId } ?: return@launch
+            val svc = state.services.find { it.id == account.serviceId } ?: return@launch
+            val net = NetworkTunnel.load(context)
+            val routeReady = when (net.mode) {
+                TunnelMode.DIRECT -> true
+                TunnelMode.SSH -> SshTunnel.isRunning.value
+                TunnelMode.PROXY -> net.proxyHost.isNotBlank() && net.proxyPort > 0
+            }
+            if (routeReady) {
+                BrowserActivity.preloadAccount(context, vault, account.id, svc.url)
+            }
+        }
     }
 
     fun applyImportResult(result: SyncImportResult, wasEncrypted: Boolean) {
         appState = result.state
+        // Cookie/pengaturan berubah hasil import: halaman pool lama
+        // jangan ditampilkan lagi.
+        BrowserActivity.poolClear()
         val net = result.netSettings
         if (net != null) {
             // Pengaturan SSH/proxy dari file langsung diterapkan, sama
@@ -144,6 +188,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                 // buka akun berikutnya akan connect ulang dengan yang baru.
                 SshTunnel.disconnect()
             }
+            NetworkTunnel.applyToWebView(context) {}
             refreshIp()
         }
         val msg = when {
@@ -220,51 +265,38 @@ fun OnepisuDashboard(vault: CookieVault) {
         vault.saveState(next)
     }
 
+    // Sentuh-turun pada tombol BUKA: mulai siapkan cookie akun ini
+    // selagi jari masih menekan, jadi saat klik lepas halaman bisa
+    // langsung tampil. Aman: operasi cookie terserialkan Mutex di
+    // CookieVault, dan prepare akun yang sama dua kali tidak merusak
+    // apa pun (snapshot akun sebelumnya -> inject akun tujuan).
+    fun earlyPrepare(account: AccountSlot) {
+        scope.launch {
+            try { vault.prepareWebViewForAccount(account.id, emptyList()) } catch (_: Exception) {}
+        }
+    }
+
     fun openAccount(account: AccountSlot) {
         val svc = appState.services.find { it.id == account.serviceId } ?: return
+        // Preload yang belum masuk pool dibatalkan supaya tidak
+        // balapan cookie dengan akun yang sedang dibuka.
+        BrowserActivity.cancelPreload()
         isSwitching = true
         scope.launch {
-            if (netSettings.mode == TunnelMode.SSH && !SshTunnel.isRunning.value && netSettings.sshHost.isNotBlank()) {
-                val (ok, msg) = SshTunnel.connect(netSettings, context)
-                if (!ok) {
-                    Toast.makeText(context, "SSH Gagal: $msg", Toast.LENGTH_LONG).show()
-                    if (netSettings.strictLock) {
-                        isSwitching = false
-                        return@launch
-                    }
-                } else {
-                    refreshIp()
+            // v1.4 mode bebas: klik akun = halaman tampil/muat
+            // SEKARANG. SSH mode menyala tapi tunnel belum tersambung:
+            // sambungkan di latar belakang, halaman tetap dibuka
+            // direct dulu (tidak ada tunggu, tidak ada blokir).
+            if (netSettings.mode == TunnelMode.SSH && !SshTunnel.isRunning.value &&
+                netSettings.sshHost.isNotBlank() && netSettings.sshUser.isNotBlank()
+            ) {
+                scope.launch {
+                    val (ok, _) = SshTunnel.connect(netSettings, context)
+                    if (ok) refreshIp()
                 }
             }
-            // v1.4 anti-bocor: kunci ketat + tunnel belum siap = jangan buka
-            // akun secara direct. Sebelumnya SSH host kosong / proxy kosong
-            // tetap membuka akun dengan IP asli.
-            if (netSettings.mode == TunnelMode.SSH &&
-                !SshTunnel.isRunning.value
-            ) {
-                Toast.makeText(
-                    context,
-                    "Diblokir anti bocor IP: SSH belum terhubung. Isi & hubungkan SSH di menu Jaringan, atau matikan Kunci Ketat.",
-                    Toast.LENGTH_LONG
-                ).show()
-                isSwitching = false
-                return@launch
-            }
-            if (netSettings.mode == TunnelMode.PROXY &&
-                (netSettings.proxyHost.isBlank() || netSettings.proxyPort <= 0)
-            ) {
-                Toast.makeText(
-                    context,
-                    "Diblokir anti bocor IP: proxy belum diisi. Isi proxy di menu Jaringan, atau matikan Kunci Ketat.",
-                    Toast.LENGTH_LONG
-                ).show()
-                isSwitching = false
-                return@launch
-            }
-            withContext(Dispatchers.IO) {
-                vault.prepareWebViewForAccount(account.id, emptyList())
-            }
-            appState = withContext(Dispatchers.IO) { vault.loadState() }
+            vault.prepareWebViewForAccount(account.id, emptyList())
+            appState = vault.loadState()
             isSwitching = false
             val intent = Intent(context, BrowserActivity::class.java).apply {
                 putExtra("slot_id", account.id)
@@ -308,7 +340,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Musepisu", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
                     Text("Semua akun Muse • Satu Aplikasi", color = GoldAccent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Text("v1.3.0 • ${appState.accounts.size} slot akun tersimpan", color = TextSecondary, fontSize = 11.sp)
+                    Text("v1.4.0 • ${appState.accounts.size} slot akun tersimpan", color = TextSecondary, fontSize = 11.sp)
                 }
             }
 
@@ -371,7 +403,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                     val place = listOf(info.city, info.country)
                         .filter { it.isNotBlank() }.joinToString(", ")
                     Text(
-                        text = "🛡 IP terakhir: ${info.flag} $place • ${info.ip}",
+                        text = "IP terakhir: ${info.flag} $place • ${info.ip}",
                         color = TextPrimary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -383,14 +415,15 @@ fun OnepisuDashboard(vault: CookieVault) {
                             .format(Date(info.detectedAtMs))
                     } else "-"
                     Text(
-                        text = "Zona waktu terkunci: ${info.timezone} • terdeteksi $detected",
+                        text = "Zona waktu: ${info.timezone} • terdeteksi $detected",
                         color = TextSecondary,
                         fontSize = 11.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Zona ini tetap dipakai walau SSH mati, sampai IP baru terdeteksi.",
+                        text = if (sshRunning) "SSH menyala: halaman lewat tunnel."
+                        else "SSH mati: halaman jalan direct.",
                         color = TextSecondary,
                         fontSize = 11.sp
                     )
@@ -496,6 +529,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                             onToggleExpand = { expandedServices[svc.id] = !isExpanded },
                             onAddSlot = { addSlotForService(svc) },
                             onOpenAccount = { openAccount(it) },
+                            onPressDownAccount = { earlyPrepare(it) },
                             onToggleFavorite = { acc ->
                                 updateAndSave(appState.copy(accounts = appState.accounts.map {
                                     if (it.id == acc.id) it.copy(isFavorite = !it.isFavorite) else it
@@ -555,6 +589,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                                         badgeColor = Color(svc?.badgeColorHex ?: 0xFF3B82F6),
                                         badgeLetter = svc?.name?.take(1)?.uppercase() ?: "?",
                                         onOpen = { openAccount(acc) },
+                                        onPressDown = { earlyPrepare(acc) },
                                         onToggleFav = {
                                             updateAndSave(appState.copy(accounts = appState.accounts.map {
                                                 if (it.id == acc.id) it.copy(isFavorite = !it.isFavorite) else it
@@ -603,6 +638,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                         Text("Export Cookie ke Clipboard", color = TextPrimary)
                     }
                     TextButton(onClick = {
+                        BrowserActivity.poolEvict(acc.id)
                         scope.launch {
                             if (appState.activeAccountId == acc.id) vault.clearWebViewSession()
                             val next = appState.accounts.map {
@@ -618,6 +654,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                         Text("Reset / Bersihkan Sesi", color = AmberOrange)
                     }
                     TextButton(onClick = {
+                        BrowserActivity.poolEvict(acc.id)
                         updateAndSave(appState.copy(accounts = appState.accounts.filterNot { it.id == acc.id }))
                         menuTargetAccount = null
                     }) {
@@ -674,6 +711,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                         if (parsed.isEmpty()) {
                             Toast.makeText(context, "Tidak ada cookie valid ditemukan", Toast.LENGTH_SHORT).show()
                         } else {
+                            BrowserActivity.poolEvict(acc.id)
                             val merged = vault.mergeCookieLists(acc.cookies, parsed)
                             val nextAccounts = appState.accounts.map { if (it.id == acc.id) it.copy(cookies = merged) else it }
                             val nextActive = if (appState.activeAccountId == acc.id) null else appState.activeAccountId
@@ -895,12 +933,17 @@ fun OnepisuDashboard(vault: CookieVault) {
                 if (next.mode != TunnelMode.SSH && SshTunnel.isRunning.value) {
                     SshTunnel.disconnect()
                 }
+                // Jalur jaringan berubah: halaman pool lama (dimuat
+                // lewat jalur lama) jangan ditampilkan lagi.
+                BrowserActivity.poolClear()
+                NetworkTunnel.applyToWebView(context) {}
                 showNetworkDialog = false
                 refreshIp()
             },
             onConnectSsh = { next ->
                 NetworkTunnel.save(context, next)
                 netSettings = next
+                BrowserActivity.poolClear()
                 scope.launch {
                     requestNotifPermissionIfNeeded()
                     val (ok, msg) = SshTunnel.connect(next, context)
@@ -910,6 +953,7 @@ fun OnepisuDashboard(vault: CookieVault) {
             },
             onDisconnectSsh = {
                 SshTunnel.disconnect()
+                BrowserActivity.poolClear()
                 refreshIp()
             },
             onRefreshIp = { next ->
