@@ -338,7 +338,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                 }
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Musepisu", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(if (BuildConfig.IS_SECOND) "Musepisu 2" else "Musepisu", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
                     Text("Semua akun Muse • Satu Aplikasi", color = Color(0xFF3E6FD9), fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     Text("v1.4.0 • ${appState.accounts.size} slot akun tersimpan", color = TextSecondary, fontSize = 11.sp)
                 }

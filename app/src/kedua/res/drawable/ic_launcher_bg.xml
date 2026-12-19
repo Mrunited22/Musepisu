@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Musepisu 2: gradasi dibalik, biru di atas mengalir ke peach di bawah -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="270"
+        android:startColor="#A9C8F5"
+        android:centerColor="#E3D9F7"
+        android:endColor="#FFC9A8"
+        android:type="linear" />
+</shape>

@@ -5,6 +5,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import com.mrunited.musepisu.BuildConfig
 
 // v1.4 tema pastel biru-peach, suasana dibalik dari Onepisu:
 // peach di atas mengalir ke lavender lalu biru di bawah, kartu putih
@@ -24,8 +25,14 @@ val TextPrimary = Color(0xFF26324D)
 val TextSecondary = Color(0xFF5A6B8F)
 
 // Gradasi latar dashboard & browser: peach -> lavender -> biru.
+// Musepisu 2: gradasi dibalik (biru di atas -> peach di bawah) biar
+// suasananya langsung beda, tetap pastel ringan yang sama.
 val PastelGradient = Brush.verticalGradient(
-    colors = listOf(
+    colors = if (BuildConfig.IS_SECOND) listOf(
+        Color(0xFFD8E9FF),
+        Color(0xFFF3E4F7),
+        Color(0xFFFFDFC9)
+    ) else listOf(
         Color(0xFFFFDFC9),
         Color(0xFFF3E4F7),
         Color(0xFFD8E9FF)
@@ -33,11 +40,11 @@ val PastelGradient = Brush.verticalGradient(
 )
 
 private val MusepisuColors = lightColorScheme(
-    primary = AccentBlue,
+    primary = if (BuildConfig.IS_SECOND) MintSoft else AccentBlue,
     onPrimary = Color.White,
     secondary = Lavender,
     onSecondary = Color.White,
-    tertiary = MintSoft,
+    tertiary = if (BuildConfig.IS_SECOND) AccentBlue else MintSoft,
     background = BgPastel,
     surface = CardWhite,
     surfaceVariant = CardSoft,

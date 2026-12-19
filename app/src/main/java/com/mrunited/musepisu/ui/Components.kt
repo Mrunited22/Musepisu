@@ -427,7 +427,7 @@ fun AboutOnepisuDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = CardWhite,
-        title = { Text("Musepisu v1.4.0", color = TextPrimary, fontWeight = FontWeight.Bold) },
+        title = { Text(if (com.mrunited.musepisu.BuildConfig.IS_SECOND) "Musepisu 2 v1.4.0" else "Musepisu v1.4.0", color = TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Text(
                 text = "Semua akun Muse dalam satu aplikasi, fokus Muse saja.\n\n" +

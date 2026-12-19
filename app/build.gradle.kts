@@ -15,6 +15,22 @@ android {
         versionName = "1.4.0"
     }
 
+    flavorDimensions += "app"
+    productFlavors {
+        create("utama") {
+            dimension = "app"
+            applicationId = "com.mrunited.musepisu"
+            resValue("string", "app_name", "Musepisu")
+            buildConfigField("boolean", "IS_SECOND", "false")
+        }
+        create("kedua") {
+            dimension = "app"
+            applicationId = "com.mrunited.musepisu2"
+            resValue("string", "app_name", "Musepisu 2")
+            buildConfigField("boolean", "IS_SECOND", "true")
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -39,6 +55,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     composeOptions {

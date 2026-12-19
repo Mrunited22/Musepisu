@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Huruf M putih, sama seperti utama -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M33,74 L33,36 L45,36 L54,53 L63,36 L75,36 L75,74 L65,74 L65,51 L54,66 L43,51 L43,74 Z" />
+    <!-- Pembeda Musepisu 2: badge lingkaran mint berisi angka 2 -->
+    <path
+        android:fillColor="#3DBE9B"
+        android:pathData="M82,82 m-13,0 a13,13 0 1,0 26,0 a13,13 0 1,0 -26,0" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M76,76 L88,76 L88,81 L81,86 L88,86 L88,90 L76,90 L76,85 L83,80 L76,80 Z" />
+</vector>
