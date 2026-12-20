@@ -575,7 +575,7 @@ class BrowserActivity : ComponentActivity() {
                                 }
                                 ToolbarChip("Full", false) { isFullscreen = true }
                                 Spacer(Modifier.width(4.dp))
-                                ToolbarChip("Split", isSplit) { isSplit = !isSplit }
+                                ToolbarChip("Split", isSplit) { if (isSplit) snapshotCookiesSoon(force = true); isSplit = !isSplit }
                                 Spacer(Modifier.width(4.dp))
                                 ToolbarChip("PC", isDesktop) {
                                     isDesktop = !isDesktop
@@ -647,7 +647,7 @@ class BrowserActivity : ComponentActivity() {
                                     modifier = Modifier.fillMaxWidth().background(CardSoft).padding(horizontal = 10.dp, vertical = 2.dp)
                                 ) {
                                     Text("Split Google (Berbagi Sesi Cookie)", color = AccentBlue, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                    IconButton(onClick = { isSplit = false }, modifier = Modifier.size(26.dp)) {
+                                    IconButton(onClick = { snapshotCookiesSoon(force = true); isSplit = false }, modifier = Modifier.size(26.dp)) {
                                         Icon(Icons.Default.Close, contentDescription = "Tutup Split", tint = TextSecondary, modifier = Modifier.size(16.dp))
                                     }
                                 }
@@ -673,13 +673,13 @@ class BrowserActivity : ComponentActivity() {
                     // Tab akun FLOATING: lingkaran kecil vertikal di
                     // tepi kanan, melayang di atas isi WebView (overlay,
                     // tidak mengambil ruang layout), mulai di bawah logo
-                    // home pojok kanan atas. Bulat 36dp (aktif 40dp),
-                    // jarak antar bulat rapat ~7dp, area sentuh 42dp.
+                    // home pojok kanan atas. Bulat kecil 31dp (aktif 34dp),
+                    // jarak antar bulat rapat ~4dp, area sentuh 42dp.
                     // Klik = pindah akun satset di tempat (pool).
                     if (!isFullscreen && tabAccounts.size > 1) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                            verticalArrangement = Arrangement.spacedBy(0.dp),
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
                                 .padding(top = 68.dp, end = 6.dp)
@@ -691,13 +691,14 @@ class BrowserActivity : ComponentActivity() {
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .size(42.dp)
+                                        .width(42.dp)
+                                        .height(35.dp)
                                         .clickable { switchToAccount(acc) }
                                 ) {
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
-                                            .size(if (active) 40.dp else 36.dp)
+                                            .size(if (active) 34.dp else 31.dp)
                                             .shadow(if (active) 6.dp else 4.dp, CircleShape)
                                             .clip(CircleShape)
                                             .background(if (active) AccentBlue else CardWhite.copy(alpha = 0.94f))
@@ -711,7 +712,7 @@ class BrowserActivity : ComponentActivity() {
                                             tabCircleLabel(acc.label),
                                             color = if (active) Color.White else TextSecondary,
                                             fontWeight = FontWeight.Bold,
-                                            fontSize = if (active) 15.sp else 13.sp,
+                                            fontSize = if (active) 14.sp else 12.sp,
                                             maxLines = 1
                                         )
                                     }
@@ -923,8 +924,12 @@ class BrowserActivity : ComponentActivity() {
                     visitedOrigins.add(vault.normalizeOrigin(url))
                     // Simpan cookie segera setelah halaman selesai,
                     // terutama sesudah login selesai dan mendarat di
-                    // halaman layanan.
-                    snapshotCookiesSoon()
+                    // halaman layanan. Halaman Google/Gmail di Split
+                    // dipaksa snapshot tanpa debounce: login Gmail yang
+                    // baru selesai tidak boleh hilang/parsial hanya
+                    // karena user langsung pindah tab atau menutup.
+                    val host = vault.extractHost(url)
+                    snapshotCookiesSoon(force = host == "google.com" || host.endsWith(".google.com"))
                     // Baru saja melewati halaman login dan sekarang
                     // sampai halaman layanan: bersihkan riwayat
                     // login/redirect supaya tombol back HP tidak
@@ -1104,10 +1109,12 @@ class BrowserActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
-        // Snapshot ringan di latar belakang tiap jeda supaya sesi login
-        // tidak hilang kalau Android mematikan proses. Terkunci +
-        // ter-debounce, tidak memblokir UI.
-        snapshotCookiesSoon()
+        // Snapshot di latar belakang tiap jeda supaya sesi login
+        // tidak hilang kalau Android mematikan proses. Dipaksa
+        // (tanpa debounce) supaya login Google/Gmail yang baru
+        // selesai di Split langsung tersimpan; terkunci Mutex dan
+        // penjaga akun aktif di CookieVault, tidak memblokir UI.
+        snapshotCookiesSoon(force = true)
     }
 
     override fun onTrimMemory(level: Int) {

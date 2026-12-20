@@ -42,11 +42,17 @@ class CookieVault(private val context: Context) {
     // Origin auth yang ikut ditangkap hanya untuk keluarga layanan yang
     // relevan (login Muse bisa lewat Google): sesi Google hidup di
     // cookie domain .google.com dari accounts.google.com.
+    // Semua origin Google yang sesi loginnya saling terkait. Urutan
+    // penting: accounts/mail duluan supaya nilai cookie auth dari
+    // origin yang paling otoritatif yang menang saat dedupe, bukan
+    // salinan parsial dari www.google.com (gejala: avatar Google
+    // muncul tapi Gmail minta login lagi).
     private val googleAuthOrigins = listOf(
         "https://accounts.google.com",
         "https://mail.google.com",
-        "https://www.google.com",
-        "https://myaccount.google.com"
+        "https://drive.google.com",
+        "https://myaccount.google.com",
+        "https://www.google.com"
     )
 
     private val facebookAuthOrigins = listOf(
@@ -67,6 +73,36 @@ class CookieVault(private val context: Context) {
         host == "google.com" || host.endsWith(".google.com") -> ".google.com"
         host == "facebook.com" || host.endsWith(".facebook.com") -> ".facebook.com"
         else -> host
+    }
+
+    /** Samakan identitas cookie dari sumber mana pun (snapshot HP,
+     *  file backup lama, export desktop): cookie Google yang sama
+     *  bisa tercatat sebagai .google.com / google.com /
+     *  accounts.google.com / mail.google.com dengan path berbeda.
+     *  Dulu varian-varian itu dianggap cookie BERBEDA, jadi cookie
+     *  basi dari file import hidup berdampingan dengan yang segar
+     *  dan yang basi bisa terkirim ke Gmail -> sesi parsial (avatar
+     *  Google muncul, Gmail minta login). Sekarang semuanya
+     *  dinormalkan ke domain induk keluarga, kecuali __Host- yang
+     *  wajib host-only: domainnya diambil dari host URL asalnya
+     *  (mis. __Host-GAPS -> accounts.google.com), bukan .google.com
+     *  yang membuat cookie terpasang di host yang salah. */
+    private fun normalizeCookie(c: CookieEntry): CookieEntry {
+        val cleanDomain = c.domain.trim().lowercase().trimStart('.')
+        val urlHost = extractHost(c.url).lowercase()
+        val domain = if (c.name.startsWith("__Host-")) {
+            urlHost.ifBlank { cleanDomain }
+        } else {
+            storageDomainFor(cleanDomain.ifBlank { urlHost })
+        }
+        return c.copy(domain = domain)
+    }
+
+    private fun cookieKey(c: CookieEntry): String = "${c.domain}|${c.name}"
+
+    private fun isGoogleCookie(c: CookieEntry): Boolean {
+        val d = c.domain.trimStart('.')
+        return d == "google.com" || d.endsWith(".google.com")
     }
 
     /** Tab awal untuk state lama: akun yang sudah login (punya cookie
@@ -138,6 +174,30 @@ class CookieVault(private val context: Context) {
         }
     }
 
+    /** Export yang snapshot dulu: cookie login terbaru (terutama
+     *  Google/Gmail dari Split) yang masih hidup di CookieManager
+     *  ditangkap ke state sebelum file ditulis. Dulu export hanya
+     *  membaca state tersimpan, jadi login Google yang belum sempat
+     *  ter-snapshot tidak ikut / ikut versi basi di file backup. */
+    suspend fun exportSyncJsonFresh(netSettings: NetSettings? = null): String {
+        val activeId = loadState().activeAccountId
+        if (activeId != null) {
+            try { snapshotActiveCookiesToAccount(activeId, emptyList()) } catch (_: Exception) {}
+        }
+        return exportSyncJson(loadState(), netSettings)
+    }
+
+    /** Import yang snapshot dulu: sesi segar di HP ditangkap sebelum
+     *  merge, supaya aturan "cookie HP menang" membandingkan dengan
+     *  sesi paling baru, bukan salinan tersimpan yang mungkin basi. */
+    suspend fun importSyncFresh(rawJson: String): SyncImportResult {
+        val activeId = loadState().activeAccountId
+        if (activeId != null) {
+            try { snapshotActiveCookiesToAccount(activeId, emptyList()) } catch (_: Exception) {}
+        }
+        return importSync(rawJson, loadState())
+    }
+
     fun exportSyncJson(state: AppState, netSettings: NetSettings? = null): String {
         val root = serializeStateJson(state)
         // Pengaturan SSH/proxy ikut di dalam file (yang kini terenkripsi
@@ -164,7 +224,15 @@ class CookieVault(private val context: Context) {
         for (acc in imported.accounts.filter { it.serviceId == museServiceId }) {
             val existing = currentById[acc.id]
             if (existing == null) {
-                currentById[acc.id] = acc
+                // Akun baru dari file (format lama/desktop sekalipun):
+                // cookie dinormalkan dan origin Google dicatat bila
+                // file membawa sesi Google, supaya snapshot/export
+                // berikutnya menangkap semua origin Google-nya.
+                val normalized = mergeCookieLists(emptyList(), acc.cookies)
+                val origins = if (normalized.any { isGoogleCookie(it) }) {
+                    (acc.visitedOrigins + googleAuthOrigins).distinct()
+                } else acc.visitedOrigins
+                currentById[acc.id] = acc.copy(cookies = normalized, visitedOrigins = origins)
             } else {
                 currentById[acc.id] = existing.copy(
                     isFavorite = existing.isFavorite || acc.isFavorite,
@@ -175,7 +243,9 @@ class CookieVault(private val context: Context) {
                     // masih segar sehingga minta login ulang setelah
                     // import. Import hanya mengisi cookie yang belum ada.
                     cookies = mergeCookieLists(acc.cookies, existing.cookies),
-                    visitedOrigins = (existing.visitedOrigins + acc.visitedOrigins).distinct()
+                    visitedOrigins = (existing.visitedOrigins + acc.visitedOrigins +
+                        if ((acc.cookies + existing.cookies).any { isGoogleCookie(normalizeCookie(it)) }) googleAuthOrigins else emptyList()
+                    ).distinct()
                 )
             }
         }
@@ -285,10 +355,17 @@ class CookieVault(private val context: Context) {
         return list
     }
 
+    /** Gabung dua daftar cookie; daftar kedua menang. Identitas
+     *  cookie dinormalkan dulu (domain keluarga + nama, path tidak
+     *  membedakan) supaya varian domain/path dari file backup lama
+     *  atau export desktop tidak hidup berdampingan dengan cookie
+     *  segar bernama sama. Dipakai import sebagai
+     *  mergeCookieLists(fileImport, cookieHP): cookie HP menang,
+     *  file hanya mengisi yang kosong. */
     fun mergeCookieLists(oldList: List<CookieEntry>, newList: List<CookieEntry>): List<CookieEntry> {
         val map = LinkedHashMap<String, CookieEntry>()
-        for (c in oldList) map["${c.domain}|${c.name}"] = c
-        for (c in newList) map["${c.domain}|${c.name}"] = c
+        for (c in oldList) { val n = normalizeCookie(c); map[cookieKey(n)] = n }
+        for (c in newList) { val n = normalizeCookie(c); map[cookieKey(n)] = n }
         return map.values.toList()
     }
 
@@ -308,20 +385,28 @@ class CookieVault(private val context: Context) {
         val svc = state.services.find { it.id == target.serviceId }
 
         val visitedHosts = (target.visitedOrigins + extraOrigins).map { extractHost(it) }
+        // Slot yang pernah login Google di Split (punya cookie Google
+        // tersimpan) tetap relevan walau visitedOrigins-nya belum
+        // mencatat origin Google, mis. hasil import backup: snapshot
+        // harus menangkap SEMUA origin Google, bukan hanya yang
+        // kebetulan tercatat.
         val isGoogleService = svc != null && isGoogleHost(extractHost(svc.url)) ||
-            visitedHosts.any { isGoogleHost(it) }
+            visitedHosts.any { isGoogleHost(it) } ||
+            target.cookies.any { isGoogleCookie(normalizeCookie(it)) }
         val isFacebookService = svc != null && extractHost(svc.url).endsWith("facebook.com") ||
             visitedHosts.any { it.endsWith("facebook.com") }
 
         val origins = LinkedHashSet<String>().apply {
             svc?.url?.let { add(normalizeOrigin(it)) }
-            target.visitedOrigins.forEach { add(normalizeOrigin(it)) }
-            extraOrigins.forEach { add(normalizeOrigin(it)) }
-            // Origin auth hanya untuk keluarga yang relevan: dulu origin
+            // Origin auth keluarga relevan SEBELUM visited: nilai dari
+            // accounts/mail menang dedupe atas salinan www. Origin
+            // auth hanya untuk keluarga yang relevan: dulu origin
             // Google/Facebook ditangkap untuk SEMUA akun, cookie bisa
             // nyangkut ke slot layanan lain.
             if (isGoogleService) googleAuthOrigins.forEach { add(it) }
             if (isFacebookService) facebookAuthOrigins.forEach { add(it) }
+            target.visitedOrigins.forEach { add(normalizeOrigin(it)) }
+            extraOrigins.forEach { add(normalizeOrigin(it)) }
         }
 
         val captured = withContext(Dispatchers.Main) {
@@ -358,16 +443,30 @@ class CookieVault(private val context: Context) {
         // yang tangkapannya kosong dipertahankan (halaman mungkin
         // belum sempat muat, jangan hapus sesi tersimpan).
         val capturedDomains = captured.map { it.domain }.toSet()
+        // Pengaman tangkapan parsial: bila cookie Google tersimpan
+        // punya cookie auth inti tapi tangkapan kali ini tidak
+        // (halaman belum sempat memulihkan sesi penuh), jangan hapus
+        // sesi Google tersimpan — gabungkan saja, tangkapan menang
+        // per nama. Tanpa ini satu snapshot parsial menghapus cookie
+        // accounts/mail dan menyisakan avatar saja.
+        val coreGoogleNames = setOf("SID", "__Secure-1PSID", "__Secure-3PSID")
+        val storedHasGoogleAuth = target.cookies.any {
+            val n = normalizeCookie(it); isGoogleCookie(n) && n.name in coreGoogleNames
+        }
+        val capturedHasGoogleAuth = captured.any { isGoogleCookie(it) && it.name in coreGoogleNames }
+        val keepStoredGoogle = storedHasGoogleAuth && !capturedHasGoogleAuth
         val retained = target.cookies.filter { old ->
-            val oldDomain = storageDomainFor(old.domain.trimStart('.'))
-            old.domain !in capturedDomains && oldDomain !in capturedDomains
+            val n = normalizeCookie(old)
+            (keepStoredGoogle && isGoogleCookie(n)) || n.domain !in capturedDomains
         }
         val merged = mergeCookieLists(retained, captured)
         // Baca state segar sebelum simpan supaya tidak menimpa
         // perubahan lain (mis. activeAccountId) yang terjadi barusan.
+        // Origin layanan + auth Google diprioritaskan di depan supaya
+        // tidak terpotong batas 30 oleh origin kunjungan lain.
         val fresh = loadState()
         val updatedAccounts = fresh.accounts.map {
-            if (it.id == accountId) it.copy(cookies = merged, visitedOrigins = origins.toList().takeLast(30)) else it
+            if (it.id == accountId) it.copy(cookies = merged, visitedOrigins = origins.toList().take(30)) else it
         }
         saveState(fresh.copy(accounts = updatedAccounts))
     }
@@ -376,16 +475,20 @@ class CookieVault(private val context: Context) {
         cookieMutex.withLock {
             val state = loadState()
             val previousId = state.activeAccountId
-            if (previousId != null && previousId != targetAccountId) {
-                // Selalu snapshot akun sebelumnya sebelum cookie global
-                // dibersihkan, supaya cookie login terbaru tidak hilang.
+            if (previousId != null) {
+                // Selalu snapshot akun sebelumnya (termasuk membuka
+                // akun yang sama lagi) sebelum cookie global
+                // dibersihkan, supaya cookie login terbaru, termasuk
+                // Google/Gmail dari Split, tidak hilang.
                 snapshotLocked(previousId, extraOriginsBeforeSwitch)
             }
             val freshState = loadState()
             val targetAccount = freshState.accounts.find { it.id == targetAccountId } ?: return@withLock
-            if (previousId != targetAccountId) {
-                clearCookiesOnly()
-            }
+            // Selalu bersihkan store sebelum inject, juga untuk akun
+            // yang sama: varian cookie basi beda domain/path yang
+            // tertinggal di store (mis. sisa sebelum import) tidak
+            // boleh ikut terkirim berdampingan dengan sesi segar.
+            clearCookiesOnly()
             // Inject SELALU, termasuk membuka akun yang sama lagi:
             // setelah proses aplikasi mati, cookie sesi di store bisa
             // kosong walau activeAccountId masih menunjuk akun ini;
@@ -421,7 +524,12 @@ class CookieVault(private val context: Context) {
             // Cookie pihak ketiga diatur per WebView di
             // BrowserActivity.setupWebView (sejak v1.4 selalu menyala).
             cm.setAcceptCookie(true)
-            for (c in cookies) {
+            for (raw in cookies) {
+                // Normalkan dulu: cookie Google dari file lama/desktop
+                // terpasang sebagai .google.com (terlihat di accounts,
+                // mail, drive, www), dan __Host- terpasang di host
+                // asalnya, bukan di google.com.
+                val c = normalizeCookie(raw)
                 val cleanHost = c.domain.trimStart('.').ifBlank { extractHost(c.url) }
                 val scheme = if (c.url.startsWith("http://")) "http" else "https"
                 val targetUrl = "$scheme://$cleanHost"

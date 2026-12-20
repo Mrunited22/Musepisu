@@ -201,7 +201,10 @@ fun OnepisuDashboard(vault: CookieVault) {
         if (uri != null && password != null) {
             scope.launch {
                 try {
-                    val plain = vault.exportSyncJson(appState, NetworkTunnel.load(context))
+                    // Snapshot dulu supaya login Google/Gmail terbaru
+                    // ikut ter-export, bukan salinan tersimpan yang basi.
+                    val plain = vault.exportSyncJsonFresh(NetworkTunnel.load(context))
+                    appState = vault.loadState()
                     val encrypted = withContext(Dispatchers.Default) {
                         SyncCrypto.encrypt(plain, password, SyncCrypto.FORMAT_MUSEPISU)
                     }
@@ -239,7 +242,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                             pendingImportEncrypted = text
                         else -> {
                             // File plaintext lama tetap bisa diimport.
-                            val result = withContext(Dispatchers.IO) { vault.importSync(text, appState) }
+                            val result = vault.importSyncFresh(text)
                             applyImportResult(result, wasEncrypted = false)
                         }
                     }
@@ -342,7 +345,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(if (BuildConfig.IS_SECOND) "Musepisu 2" else "Musepisu", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
                     Text("Semua akun Muse • Satu Aplikasi", color = Color(0xFF3E6FD9), fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Text("v1.4.3 • ${appState.accounts.size} slot akun tersimpan", color = TextSecondary, fontSize = 11.sp)
+                    Text("v1.4.4 • ${appState.accounts.size} slot akun tersimpan", color = TextSecondary, fontSize = 11.sp)
                 }
             }
 
@@ -884,9 +887,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                                 val plain = withContext(Dispatchers.Default) {
                                     SyncCrypto.decrypt(encryptedText, password)
                                 }
-                                val result = withContext(Dispatchers.IO) {
-                                    vault.importSync(plain, appState)
-                                }
+                                val result = vault.importSyncFresh(plain)
                                 pendingImportEncrypted = null
                                 applyImportResult(result, wasEncrypted = true)
                             } catch (e: Exception) {
