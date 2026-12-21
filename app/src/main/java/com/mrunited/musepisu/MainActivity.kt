@@ -120,6 +120,10 @@ fun OnepisuDashboard(vault: CookieVault) {
     // lalu langsung dibuang. Tidak pernah disimpan ke disk.
     var pendingExportPassword by remember { mutableStateOf<String?>(null) }
     var pendingImportEncrypted by remember { mutableStateOf<String?>(null) }
+    // Plaintext hasil dekripsi / file lama menunggu pilihan user:
+    // jaga login HP (default aman) atau pakai sesi Google dari file.
+    var pendingImportText by remember { mutableStateOf<String?>(null) }
+    var pendingImportWasEncrypted by remember { mutableStateOf(false) }
 
     fun refreshIp() {
         ipStatus = ipStatus.copy(loading = true, error = null)
@@ -163,7 +167,7 @@ fun OnepisuDashboard(vault: CookieVault) {
         }
     }
 
-    fun applyImportResult(result: SyncImportResult, wasEncrypted: Boolean) {
+    fun applyImportResult(result: SyncImportResult, wasEncrypted: Boolean, usedFileGoogleSession: Boolean = false) {
         appState = result.state
         BrowserActivity.setBatterySaver(result.state.batterySaver)
         // Cookie/pengaturan berubah hasil import: halaman pool lama
@@ -190,7 +194,10 @@ fun OnepisuDashboard(vault: CookieVault) {
                 "Sinkronisasi berhasil diimpor. Perhatian: file lama ini tidak terenkripsi, export ulang dengan password ya."
             else -> "Sinkronisasi berhasil diimpor!"
         }
-        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+        val finalMsg = if (usedFileGoogleSession)
+            "$msg Sesi Google/Gmail dari file dipakai menggantikan sesi lama di HP."
+        else msg
+        Toast.makeText(context, finalMsg, Toast.LENGTH_LONG).show()
     }
 
     val exportSyncLauncher = rememberLauncherForActivityResult(
@@ -241,9 +248,10 @@ fun OnepisuDashboard(vault: CookieVault) {
                             // Minta password dulu lewat dialog; data belum diubah apa pun.
                             pendingImportEncrypted = text
                         else -> {
-                            // File plaintext lama tetap bisa diimport.
-                            val result = vault.importSyncFresh(text)
-                            applyImportResult(result, wasEncrypted = false)
+                            // File plaintext lama tetap bisa diimport;
+                            // tanya dulu pilihan sesi Google-nya.
+                            pendingImportText = text
+                            pendingImportWasEncrypted = false
                         }
                     }
                 } catch (e: Exception) {
@@ -345,7 +353,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(if (BuildConfig.IS_SECOND) "Musepisu 2" else "Musepisu", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
                     Text("Semua akun Muse • Satu Aplikasi", color = Color(0xFF3E6FD9), fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Text("v1.4.4 • ${appState.accounts.size} slot akun tersimpan", color = TextSecondary, fontSize = 11.sp)
+                    Text("v1.4.5 • ${appState.accounts.size} slot akun tersimpan", color = TextSecondary, fontSize = 11.sp)
                 }
             }
 
@@ -846,6 +854,88 @@ fun OnepisuDashboard(vault: CookieVault) {
         )
     }
 
+    pendingImportText?.let { importText ->
+        var useFileGoogleSession by remember { mutableStateOf(false) }
+        var isImporting by remember { mutableStateOf(false) }
+        val googleSlotsInFile = remember(importText) { vault.googleSessionSlotCount(importText) }
+        AlertDialog(
+            onDismissRequest = { if (!isImporting) pendingImportText = null },
+            containerColor = CardWhite,
+            title = { Text("Import Backup", color = TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        if (googleSlotsInFile > 0)
+                            "File ini membawa sesi Google/Gmail dari $googleSlotsInFile slot. Pilih yang dipakai sesudah import:"
+                        else
+                            "PERHATIAN: file ini TIDAK membawa sesi Gmail (belum login Gmail di sumbernya). Import tetap jalan untuk Muse; untuk Gmail, login dulu di Split desktop sampai masuk inbox, lalu export ulang.",
+                        color = if (googleSlotsInFile > 0) TextSecondary else Color(0xFFEF4444),
+                        fontSize = 12.sp
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable { useFileGoogleSession = false }
+                    ) {
+                        RadioButton(
+                            selected = !useFileGoogleSession,
+                            onClick = { useFileGoogleSession = false }
+                        )
+                        Column {
+                            Text("Jaga login HP sekarang (aman)", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                "Login yang sudah ada di HP tidak ditimpa. File hanya mengisi yang kosong.",
+                                color = TextSecondary, fontSize = 11.sp
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable { useFileGoogleSession = true }
+                    ) {
+                        RadioButton(
+                            selected = useFileGoogleSession,
+                            onClick = { useFileGoogleSession = true }
+                        )
+                        Column {
+                            Text("Pakai sesi Google/Gmail dari file", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                "Sesi Google/Gmail lama di HP diganti punya file. Pilih ini bila Gmail di HP minta login ulang padahal di file (mis. dari desktop) sudah login. Akun Muse tidak berubah.",
+                                color = TextSecondary, fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isImporting,
+                    onClick = {
+                        isImporting = true
+                        scope.launch {
+                            try {
+                                val result = vault.importSyncFresh(importText, useFileGoogleSession)
+                                val wasEncrypted = pendingImportWasEncrypted
+                                pendingImportText = null
+                                applyImportResult(result, wasEncrypted, useFileGoogleSession)
+                            } catch (e: Exception) {
+                                isImporting = false
+                                Toast.makeText(context, "Import gagal, file tidak valid.", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                ) { Text(if (isImporting) "MENGIMPORT..." else "IMPORT", color = AccentBlue) }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isImporting,
+                    onClick = { pendingImportText = null }
+                ) { Text("BATAL", color = TextSecondary) }
+            }
+        )
+    }
+
     pendingImportEncrypted?.let { encryptedText ->
         var password by remember { mutableStateOf("") }
         var showPassword by remember { mutableStateOf(false) }
@@ -887,9 +977,9 @@ fun OnepisuDashboard(vault: CookieVault) {
                                 val plain = withContext(Dispatchers.Default) {
                                     SyncCrypto.decrypt(encryptedText, password)
                                 }
-                                val result = vault.importSyncFresh(plain)
                                 pendingImportEncrypted = null
-                                applyImportResult(result, wasEncrypted = true)
+                                pendingImportText = plain
+                                pendingImportWasEncrypted = true
                             } catch (e: Exception) {
                                 // Password salah / file rusak: tidak ada data yang diubah.
                                 errorText = "Password salah atau file rusak."

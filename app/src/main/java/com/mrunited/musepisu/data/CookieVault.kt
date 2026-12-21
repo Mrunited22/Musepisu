@@ -190,12 +190,35 @@ class CookieVault(private val context: Context) {
     /** Import yang snapshot dulu: sesi segar di HP ditangkap sebelum
      *  merge, supaya aturan "cookie HP menang" membandingkan dengan
      *  sesi paling baru, bukan salinan tersimpan yang mungkin basi. */
-    suspend fun importSyncFresh(rawJson: String): SyncImportResult {
+    suspend fun importSyncFresh(
+        rawJson: String,
+        useFileGoogleSession: Boolean = false
+    ): SyncImportResult {
         val activeId = loadState().activeAccountId
         if (activeId != null) {
             try { snapshotActiveCookiesToAccount(activeId, emptyList()) } catch (_: Exception) {}
         }
-        return importSync(rawJson, loadState())
+        return importSync(rawJson, loadState(), useFileGoogleSession)
+    }
+
+    /** Berapa slot Muse di file ini yang membawa sesi login Google
+     *  inti (SID/__Secure-1PSID/__Secure-3PSID), bukan sekadar
+     *  cookie avatar/NID. Dipakai dialog import untuk
+     *  memperingatkan bila file ternyata tidak membawa sesi Gmail,
+     *  supaya user tahu harus login Gmail dulu di sumbernya dan
+     *  export ulang, bukan menyalahkan import-nya. */
+    fun googleSessionSlotCount(rawJson: String): Int {
+        return try {
+            val imported = parseStateJson(JSONObject(rawJson))
+            val museServiceId = DefaultCatalog.defaultServices.first().id
+            val core = setOf("SID", "__Secure-1PSID", "__Secure-3PSID")
+            imported.accounts.count { acc ->
+                acc.serviceId == museServiceId && acc.cookies.any {
+                    val n = normalizeCookie(it)
+                    isGoogleCookie(n) && n.name in core
+                }
+            }
+        } catch (_: Exception) { 0 }
     }
 
     fun exportSyncJson(state: AppState, netSettings: NetSettings? = null): String {
@@ -206,10 +229,17 @@ class CookieVault(private val context: Context) {
         return root.toString(2)
     }
 
-    fun importSyncJson(rawJson: String, current: AppState): AppState =
-        importSync(rawJson, current).state
+    fun importSyncJson(
+        rawJson: String,
+        current: AppState,
+        useFileGoogleSession: Boolean = false
+    ): AppState = importSync(rawJson, current, useFileGoogleSession).state
 
-    fun importSync(rawJson: String, current: AppState): SyncImportResult {
+    fun importSync(
+        rawJson: String,
+        current: AppState,
+        useFileGoogleSession: Boolean = false
+    ): SyncImportResult {
         val root = JSONObject(rawJson)
         val imported = parseStateJson(root)
         val importedNet = root.optJSONObject("netSettings")?.let { parseNetSettings(it) }
@@ -237,12 +267,17 @@ class CookieVault(private val context: Context) {
                 currentById[acc.id] = existing.copy(
                     isFavorite = existing.isFavorite || acc.isFavorite,
                     isTabPinned = existing.isTabPinned || acc.isTabPinned,
-                    // v1.4: cookie yang SUDAH ada di HP menang atas
-                    // cookie dari file import. File export lama membawa
-                    // cookie basi; dulu cookie import menimpa sesi yang
-                    // masih segar sehingga minta login ulang setelah
-                    // import. Import hanya mengisi cookie yang belum ada.
-                    cookies = mergeCookieLists(acc.cookies, existing.cookies),
+                    // Default aman: cookie yang SUDAH ada di HP menang
+                    // atas file import, import hanya mengisi yang kosong.
+                    // Tapi aturan itu juga mengunci sesi Google BASI di
+                    // HP: backup segar dari desktop (Gmail sudah login)
+                    // tidak bisa masuk karena cookie Google lama di HP
+                    // bernama sama -> Muse masuk, Gmail minta login
+                    // ulang. Bila user memilih eksplisit "pakai sesi
+                    // dari file", cookie Google/Gmail file menggantikan
+                    // varian basi di slot ini; cookie lain (Muse dll)
+                    // tetap yang di HP menang.
+                    cookies = mergeImportCookies(existing.cookies, acc.cookies, useFileGoogleSession),
                     visitedOrigins = (existing.visitedOrigins + acc.visitedOrigins +
                         if ((acc.cookies + existing.cookies).any { isGoogleCookie(normalizeCookie(it)) }) googleAuthOrigins else emptyList()
                     ).distinct()
@@ -367,6 +402,27 @@ class CookieVault(private val context: Context) {
         for (c in oldList) { val n = normalizeCookie(c); map[cookieKey(n)] = n }
         for (c in newList) { val n = normalizeCookie(c); map[cookieKey(n)] = n }
         return map.values.toList()
+    }
+
+    /** Merge import per slot. Default (useFileGoogleSession=false):
+     *  cookie HP menang semua, file hanya mengisi kosong.
+     *  Pilihan eksplisit user "pakai sesi dari file": bila file
+     *  membawa cookie Google untuk slot ini, SELURUH cookie Google
+     *  lama di HP dibuang dan diganti punya file (ternormalisasi,
+     *  termasuk __Host- host-only), supaya sesi Gmail segar dari
+     *  desktop benar-benar terpasang. Cookie non-Google tetap HP
+     *  menang. File tanpa cookie Google tidak menghapus apa pun. */
+    fun mergeImportCookies(
+        existing: List<CookieEntry>,
+        imported: List<CookieEntry>,
+        useFileGoogleSession: Boolean
+    ): List<CookieEntry> {
+        val fileHasGoogle = imported.any { isGoogleCookie(normalizeCookie(it)) }
+        if (!useFileGoogleSession || !fileHasGoogle) {
+            return mergeCookieLists(imported, existing)
+        }
+        val existingNonGoogle = existing.filter { !isGoogleCookie(normalizeCookie(it)) }
+        return mergeCookieLists(imported, existingNonGoogle)
     }
 
     suspend fun snapshotActiveCookiesToAccount(accountId: String, extraOrigins: Collection<String>) {
