@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Huruf M putih -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M27,72 L27,34 L39,34 L48,51 L57,34 L69,34 L69,72 L60,72 L60,49 L48,64 L36,49 L36,72 Z" />
+    <!-- Badge terkunci berisi 45 -->
+    <path
+        android:fillColor="#2563EB"
+        android:pathData="M80,80 m-17,0 a17,17 0 1,0 34,0 a17,17 0 1,0 -34,0" />
+    <!-- Angka 4 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M73,72 L79,72 L79,77 L82,77 L82,81 L79,81 L79,88 L74,88 L74,81 L68,81 L68,77 Z M74,77 L74,72 L70,77 Z" />
+    <!-- Angka 5 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M84,72 L92,72 L92,76 L88,76 L88,79 L92,79 L92,88 L84,88 L84,84 L88,84 L88,83 L84,83 Z" />
+</vector>

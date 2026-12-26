@@ -26,6 +26,8 @@ import androidx.compose.ui.unit.sp
 import com.mrunited.musepisu.data.IpStatus
 import com.mrunited.musepisu.data.NetSettings
 import com.mrunited.musepisu.data.SshTunnel
+import com.mrunited.musepisu.BuildConfig
+import com.mrunited.musepisu.data.NetworkTunnel
 import com.mrunited.musepisu.data.TunnelMode
 import com.mrunited.musepisu.model.AccountSlot
 import com.mrunited.musepisu.model.ServiceDef
@@ -231,7 +233,7 @@ fun NetworkTunnelDialog(
     onDisconnectSsh: () -> Unit,
     onRefreshIp: (NetSettings) -> Unit
 ) {
-    var mode by remember { mutableStateOf(initial.mode) }
+    var mode by remember { mutableStateOf(NetworkTunnel.normalizeSettings(initial).mode) }
     var proxyType by remember { mutableStateOf(initial.proxyType) }
     var proxyHost by remember { mutableStateOf(initial.proxyHost) }
     var proxyPort by remember { mutableStateOf(initial.proxyPort.toString()) }
@@ -246,7 +248,7 @@ fun NetworkTunnelDialog(
     val sshConnecting by SshTunnel.isConnecting
     val sshStatus by SshTunnel.statusText
 
-    fun current() = NetSettings(
+    fun current() = NetworkTunnel.normalizeSettings(NetSettings(
         mode = mode,
         proxyType = proxyType,
         proxyHost = proxyHost.trim(),
@@ -257,18 +259,15 @@ fun NetworkTunnelDialog(
         sshPort = sshPort.toIntOrNull() ?: 22,
         sshUser = sshUser.trim(),
         sshPass = sshPass,
-        // v1.4 mode bebas: tidak ada gerbang IP / kunci ketat, cookie
-        // pihak ketiga selalu menyala. Field ditulis netral supaya
-        // format export/import tetap sama.
-        strictLock = false,
-        blockIdForMuse = false,
-        allowThirdPartyCookies = true
-    )
+        strictLock = BuildConfig.IS_TUNNEL_ONLY,
+        blockIdForMuse = BuildConfig.IS_TUNNEL_ONLY,
+        allowThirdPartyCookies = !BuildConfig.IS_TUNNEL_ONLY
+    ))
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = CardWhite,
-        title = { Text("Jaringan: SSH & Proxy", color = TextPrimary, fontWeight = FontWeight.Bold) },
+        title = { Text(if (BuildConfig.IS_TUNNEL_ONLY) "Musepisu45: SSH / Proxy Terkunci" else "Jaringan: SSH & Proxy", color = TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -298,7 +297,7 @@ fun NetworkTunnelDialog(
 
                 // Mode Selector
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    TunnelMode.entries.forEach { m ->
+                    TunnelMode.entries.filter { !BuildConfig.IS_TUNNEL_ONLY || it != TunnelMode.DIRECT }.forEach { m ->
                         val selected = mode == m
                         Box(
                             contentAlignment = Alignment.Center,
@@ -330,7 +329,10 @@ fun NetworkTunnelDialog(
                     )
                 } else if (mode == TunnelMode.SSH) {
                     Text(
-                        "SSH opsional. Isi akun SSH (Port 22 / Dropbear 143) dari situs SSH gratis 3/7 hari. " +
+                        if (BuildConfig.IS_TUNNEL_ONLY)
+                            "SSH required. Pages unlock only after exit country and timezone are verified non-Indonesia. Disconnect locks the page, reconnects the same server, verifies again, then unlocks."
+                        else
+                            "SSH opsional. Isi akun SSH (Port 22 / Dropbear 143) dari situs SSH gratis 3/7 hari. " +
                             "SSH menyala = halaman lewat tunnel; SSH putus = halaman tetap jalan direct dan menyambung ulang otomatis.",
                         color = TextSecondary,
                         fontSize = 11.sp
@@ -394,6 +396,13 @@ fun NetworkTunnelDialog(
                         )
                     }
                 } else {
+                    if (BuildConfig.IS_TUNNEL_ONLY) {
+                        Text(
+                            "Proxy required. Pages unlock only after exit country and timezone are verified non-Indonesia. A dead/changed proxy locks the page; never direct.",
+                            color = TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         FilterChip(selected = proxyType == "SOCKS5", onClick = { proxyType = "SOCKS5" }, label = { Text("SOCKS5") })
                         FilterChip(selected = proxyType == "HTTP", onClick = { proxyType = "HTTP" }, label = { Text("HTTP") })
@@ -453,12 +462,15 @@ fun AboutOnepisuDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = CardWhite,
-        title = { Text(if (com.mrunited.musepisu.BuildConfig.IS_SECOND) "Musepisu 2 v1.4.0" else "Musepisu v1.4.0", color = TextPrimary, fontWeight = FontWeight.Bold) },
+        title = { Text(when { BuildConfig.IS_TUNNEL_ONLY -> "Musepisu45 v${BuildConfig.VERSION_NAME}"; BuildConfig.IS_SECOND -> "Musepisu 2 v${BuildConfig.VERSION_NAME}"; else -> "Musepisu v${BuildConfig.VERSION_NAME}" }, color = TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Text(
                 text = "Semua akun Muse dalam satu aplikasi, fokus Muse saja.\n\n" +
                     "• Multi-Akun Muse: 9 slot akun Muse siap pakai, klik + untuk menambah slot. Akun terakhir tetap hidup di latar belakang, jadi pindah akun terasa instan.\n\n" +
-                    "• Mode Bebas + SSH Opsional: klik akun langsung membuka halaman, tanpa pemeriksaan IP dan tanpa blokir. SSH menyala = lewat tunnel, SSH mati/putus = direct (Muse bisa menolak wilayah IP Indonesia). Atur di menu Jaringan.\n\n" +
+                    if (BuildConfig.IS_TUNNEL_ONLY)
+                        "• Locked Outside Indonesia: SSH/proxy only, never direct. Pages unlock after exit country/timezone verification. Disconnect/network change locks and blanks the page, reconnects the same server, verifies again, then unlocks. JS timezone/locale follow the verified exit on a best-effort basis.\n\n"
+                    else
+                        "• Mode Bebas + SSH Opsional: klik akun langsung membuka halaman, tanpa pemeriksaan IP dan tanpa blokir. SSH menyala = lewat tunnel, SSH mati/putus = direct (Muse bisa menolak wilayah IP Indonesia). Atur di menu Jaringan.\n\n" +
                     "• Fullscreen & Split Screen: Di dalam browser, tekan tombol Full untuk layar penuh 100% atau Split untuk Google 55%/45%.\n\n" +
                     "• Sync Offline: Export Sync terenkripsi password dan ikut membawa pengaturan SSH, jadi pindah HP tinggal Import dan masukkan password. File lama tanpa password tetap bisa diimport.",
                 color = TextSecondary,

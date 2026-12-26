@@ -61,6 +61,7 @@ import androidx.webkit.WebViewFeature
 import com.mrunited.musepisu.data.CookieVault
 import com.mrunited.musepisu.data.NetworkTunnel
 import com.mrunited.musepisu.data.SshTunnel
+import com.mrunited.musepisu.data.TunnelGate
 import com.mrunited.musepisu.data.TunnelMode
 import com.mrunited.musepisu.model.AccountSlot
 import com.mrunited.musepisu.ui.theme.*
@@ -248,6 +249,8 @@ class BrowserActivity : ComponentActivity() {
          *   halaman penolakan wilayah tidak nyangkut di pool.
          */
         fun preloadAccount(context: Context, vault: CookieVault, slotId: String, url: String) {
+            if (BuildConfig.IS_TUNNEL_ONLY &&
+                !TunnelGate.isVerifiedFor(NetworkTunnel.load(context))) return
             if (batterySaver || slotId.isBlank() || poolContains(slotId) || preloadSlotId == slotId) return
             val ctx = context.applicationContext
             appCtx = ctx
@@ -268,7 +271,7 @@ class BrowserActivity : ComponentActivity() {
                     preloadSlotId = slotId
                     val cm = CookieManager.getInstance()
                     cm.setAcceptCookie(true)
-                    cm.setAcceptThirdPartyCookies(wv, true)
+                    cm.setAcceptThirdPartyCookies(wv, !BuildConfig.IS_TUNNEL_ONLY)
                     wv.settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
@@ -277,7 +280,13 @@ class BrowserActivity : ComponentActivity() {
                         loadsImagesAutomatically = true
                         blockNetworkImage = false
                         useWideViewPort = true
-                        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                        mixedContentMode = if (BuildConfig.IS_TUNNEL_ONLY)
+                            WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        else WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                        allowFileAccess = false
+                        allowContentAccess = !BuildConfig.IS_TUNNEL_ONLY
+                        javaScriptCanOpenWindowsAutomatically = !BuildConfig.IS_TUNNEL_ONLY
+                        setSupportMultipleWindows(!BuildConfig.IS_TUNNEL_ONLY)
                         userAgentString = if (url.contains("whatsapp.com")) DESKTOP_UA else MOBILE_UA
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                             offscreenPreRaster = true
@@ -336,7 +345,25 @@ class BrowserActivity : ComponentActivity() {
     @Volatile private var lastPageSnapshotAt: Long = 0L
     @Volatile private var sawLoginPage: Boolean = false
     private var splitWebView: WebView? = null
+    private var resumeTick by mutableIntStateOf(0)
     private var webrtcScriptHandlers = mutableListOf<ScriptHandler>()
+    private val exitScriptHandlers = java.util.WeakHashMap<WebView, ScriptHandler>()
+
+    private fun installExitSpoof(webView: WebView) {
+        if (!BuildConfig.IS_TUNNEL_ONLY) return
+        val js = TunnelGate.exitSpoofJs() ?: return
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            try {
+                exitScriptHandlers.remove(webView)?.remove()
+                exitScriptHandlers[webView] =
+                    WebViewCompat.addDocumentStartJavaScript(webView, js, setOf("*"))
+            } catch (_: Exception) {}
+        }
+        // Fallback/re-inject for current document and WebViews where
+        // document-start is unavailable. Navigation gets a fresh
+        // document-start injection; account switch/Split call setup.
+        try { webView.evaluateJavascript(js, null) } catch (_: Exception) {}
+    }
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
 
     /** Akun yang tampil di bar tab: yang user pin dari dashboard.
@@ -408,6 +435,16 @@ class BrowserActivity : ComponentActivity() {
         filePathCallback = null
     }
 
+    override fun attachBaseContext(newBase: Context) {
+        if (BuildConfig.IS_TUNNEL_ONLY) {
+            val config = android.content.res.Configuration(newBase.resources.configuration)
+            config.setLocale(java.util.Locale.US)
+            super.attachBaseContext(newBase.createConfigurationContext(config))
+        } else {
+            super.attachBaseContext(newBase)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         browserActiveCount++
@@ -466,10 +503,112 @@ class BrowserActivity : ComponentActivity() {
                 var pillOffsetY by remember { mutableFloatStateOf(0f) }
                 val sshRunning by SshTunnel.isRunning
 
-                // v1.4 mode bebas: buka akun = tampil/muat SEKARANG.
-                // Tanpa cek IP, tanpa gate, tanpa tunggu tunnel.
+                var gateOpen by remember { mutableStateOf(!BuildConfig.IS_TUNNEL_ONLY) }
+                var gateMessage by remember { mutableStateOf(TunnelGate.statusText.value) }
+                var gateChecking by remember { mutableStateOf(false) }
+                var splitWasOpenBeforeLock by remember { mutableStateOf(false) }
+
+                fun lockPages(reason: String) {
+                    if (!BuildConfig.IS_TUNNEL_ONLY) return
+                    if (isSplit) splitWasOpenBeforeLock = true
+                    gateOpen = false
+                    gateMessage = reason
+                    // Halaman aktif + Split dihentikan, dijeda, lalu
+                    // dikosongkan. Pool/preload dihancurkan supaya
+                    // tidak ada fetch latar belakang yang nyasar.
+                    listOf(mainWebView, splitWebView).forEach { wv ->
+                        try { wv?.stopLoading() } catch (_: Exception) {}
+                        try { wv?.onPause() } catch (_: Exception) {}
+                        try { wv?.loadUrl("about:blank") } catch (_: Exception) {}
+                    }
+                    try { splitWebView?.destroy() } catch (_: Exception) {}
+                    splitWebView = null
+                    isSplit = false
+                    poolClear()
+                    // Override tetap menunjuk proxy mati/tunnel, tidak
+                    // pernah dibersihkan ke direct.
+                    NetworkTunnel.applyToWebView(this@BrowserActivity) {}
+                }
+
+                fun verifyAndUnlock() {
+                    if (!BuildConfig.IS_TUNNEL_ONLY || gateChecking) return
+                    gateChecking = true
+                    gateMessage = "Connecting tunnel and checking exit country/timezone..."
+                    uiScope.launch {
+                        val result = TunnelGate.verify(this@BrowserActivity)
+                        gateChecking = false
+                        gateMessage = TunnelGate.statusText.value
+                        if (result.error == null &&
+                            TunnelGate.isVerifiedFor(NetworkTunnel.load(this@BrowserActivity))
+                        ) {
+                            gateOpen = true
+                            mainWebView?.let { installExitSpoof(it) }
+                            splitWebView?.let { installExitSpoof(it) }
+                            mainWebView?.let { wv ->
+                                try { wv.onResume() } catch (_: Exception) {}
+                                try { wv.resumeTimers() } catch (_: Exception) {}
+                                val current = wv.url ?: ""
+                                if (current.startsWith("https://") && !isLoginUrl(current)) {
+                                    wv.reload()
+                                } else {
+                                    wv.loadUrl(baseUrl)
+                                }
+                            }
+                            if (splitWasOpenBeforeLock) {
+                                splitWasOpenBeforeLock = false
+                                isSplit = true
+                            }
+                        } else {
+                            lockPages(TunnelGate.statusText.value)
+                        }
+                    }
+                }
+
+                // Penjaga Musepisu45: cek cepat status SSH/route dan
+                // berkala negara exit proxy/SSH. Putus/ganti jaringan/
+                // resume = kunci dulu, reconnect+verifikasi, baru buka.
+                LaunchedEffect(resumeTick) {
+                    if (!BuildConfig.IS_TUNNEL_ONLY) return@LaunchedEffect
+                    if (!gateOpen) verifyAndUnlock()
+                    var ticks = 0
+                    while (true) {
+                        delay(500)
+                        ticks++
+                        val settings = NetworkTunnel.load(this@BrowserActivity)
+                        val routeAlive = when (settings.mode) {
+                            TunnelMode.SSH -> SshTunnel.isRunning.value && SshTunnel.localSocksPort > 0
+                            TunnelMode.PROXY -> settings.proxyHost.isNotBlank() && settings.proxyPort in 1..65535
+                            TunnelMode.DIRECT -> false
+                        }
+                        if (gateOpen && (!routeAlive || !TunnelGate.isVerifiedFor(settings))) {
+                            lockPages("Tunnel disconnected or changed. Page locked; reconnecting...")
+                            verifyAndUnlock()
+                        } else if (gateOpen && ticks % 20 == 0 && !gateChecking) {
+                            // Proxy bisa mati diam-diam: verifikasi exit
+                            // tiap 10 detik lewat tunnel itu sendiri.
+                            gateChecking = true
+                            val result = TunnelGate.verify(this@BrowserActivity)
+                            gateChecking = false
+                            if (result.error != null ||
+                                !TunnelGate.isVerifiedFor(NetworkTunnel.load(this@BrowserActivity))
+                            ) {
+                                lockPages("Tunnel verification failed. Page remains locked.")
+                                verifyAndUnlock()
+                            }
+                        } else if (!gateOpen && !gateChecking && ticks % 10 == 0) {
+                            // Auto-reconnect berkala dengan pengaturan sama.
+                            verifyAndUnlock()
+                        }
+                    }
+                }
+
                 fun loadAccountPage(reloadOnly: Boolean = false) {
                     val wv = mainWebView ?: return
+                    if (BuildConfig.IS_TUNNEL_ONLY && !gateOpen) {
+                        try { wv.stopLoading() } catch (_: Exception) {}
+                        wv.loadUrl("about:blank")
+                        return
+                    }
                     val pooledUrl = wv.url ?: ""
                     // Halaman pool yang berhenti di layar login jangan
                     // ditampilkan lagi: cookie sesi baru saja di-inject
@@ -494,6 +633,7 @@ class BrowserActivity : ComponentActivity() {
                 // halaman tujuan diambil dari pool = tampil seketika
                 // tanpa loading ulang.
                 fun switchToAccount(target: AccountSlot) {
+                    if (BuildConfig.IS_TUNNEL_ONLY && !gateOpen) return
                     if (target.id == slotId || switchingTab) return
                     val svc = vault.loadState().services.find { it.id == target.serviceId } ?: return
                     cancelPreload()
@@ -575,9 +715,10 @@ class BrowserActivity : ComponentActivity() {
                                 }
                                 ToolbarChip("Full", false) { isFullscreen = true }
                                 Spacer(Modifier.width(4.dp))
-                                ToolbarChip("Split", isSplit) { if (isSplit) snapshotCookiesSoon(force = true); isSplit = !isSplit }
+                                ToolbarChip("Split", isSplit) { if (!BuildConfig.IS_TUNNEL_ONLY || gateOpen) { if (isSplit) snapshotCookiesSoon(force = true); isSplit = !isSplit } }
                                 Spacer(Modifier.width(4.dp))
                                 ToolbarChip("PC", isDesktop) {
+                                    if (BuildConfig.IS_TUNNEL_ONLY && !gateOpen) return@ToolbarChip
                                     isDesktop = !isDesktop
                                     mainWebView?.let { wv ->
                                         wv.settings.userAgentString = if (isDesktop) DESKTOP_UA else MOBILE_UA
@@ -588,12 +729,12 @@ class BrowserActivity : ComponentActivity() {
                                     Toast.makeText(this@BrowserActivity, if (isDesktop) "Mode Desktop" else "Mode Mobile", Toast.LENGTH_SHORT).show()
                                 }
                                 IconButton(onClick = {
-                                    mainWebView?.reload()
+                                    if (!BuildConfig.IS_TUNNEL_ONLY || gateOpen) mainWebView?.reload()
                                 }, modifier = Modifier.size(48.dp)) {
                                     Icon(Icons.Default.Refresh, contentDescription = "Reload", tint = AccentBlue, modifier = Modifier.size(26.dp))
                                 }
                                 IconButton(onClick = {
-                                    mainWebView?.loadUrl(baseUrl)
+                                    if (!BuildConfig.IS_TUNNEL_ONLY || gateOpen) mainWebView?.loadUrl(baseUrl)
                                 }, modifier = Modifier.size(48.dp)) {
                                     Icon(Icons.Default.Home, contentDescription = "Home", tint = TextSecondary, modifier = Modifier.size(26.dp))
                                 }
@@ -661,11 +802,61 @@ class BrowserActivity : ComponentActivity() {
                                         }.also { wv ->
                                             splitWebView = wv
                                             setupWebView(wv, {}, {})
-                                            wv.loadUrl("https://www.google.com")
+                                            if (!BuildConfig.IS_TUNNEL_ONLY || gateOpen) {
+                                                wv.loadUrl("https://www.google.com")
+                                            } else {
+                                                wv.loadUrl("about:blank")
+                                            }
                                         }
                                     },
                                     modifier = Modifier.fillMaxWidth().weight(0.45f)
                                 )
+                            }
+                        }
+                    }
+
+                    if (BuildConfig.IS_TUNNEL_ONLY && !gateOpen) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(PastelGradient)
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(24.dp))
+                                    .background(CardWhite)
+                                    .border(1.dp, BorderSoft, RoundedCornerShape(24.dp))
+                                    .padding(24.dp)
+                            ) {
+                                Icon(Icons.Default.Lock, contentDescription = null, tint = AccentBlue, modifier = Modifier.size(44.dp))
+                                Text("Musepisu45 Locked", color = TextPrimary, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp)
+                                Text(
+                                    gateMessage,
+                                    color = TextSecondary,
+                                    fontSize = 13.sp
+                                )
+                                Text(
+                                    "Pages are not loaded through an Indonesian IP. The same SSH/proxy is retried automatically, then exit country and timezone are checked again.",
+                                    color = TextSecondary,
+                                    fontSize = 12.sp
+                                )
+                                if (gateChecking) {
+                                    CircularProgressIndicator(color = AccentBlue)
+                                }
+                                Button(
+                                    onClick = { verifyAndUnlock() },
+                                    enabled = !gateChecking,
+                                    colors = ButtonDefaults.buttonColors(containerColor = AccentBlue, contentColor = Color.White),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("RECONNECT & VERIFY", fontWeight = FontWeight.Bold) }
+                                OutlinedButton(
+                                    onClick = { saveCookiesAndClose() },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("Back to Dashboard", color = TextPrimary) }
                             }
                         }
                     }
@@ -676,7 +867,7 @@ class BrowserActivity : ComponentActivity() {
                     // home pojok kanan atas. Bulat kecil 31dp (aktif 34dp),
                     // jarak antar bulat rapat ~4dp, area sentuh 42dp.
                     // Klik = pindah akun satset di tempat (pool).
-                    if (!isFullscreen && tabAccounts.size > 1) {
+                    if (!isFullscreen && tabAccounts.size > 1 && (!BuildConfig.IS_TUNNEL_ONLY || gateOpen)) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(0.dp),
@@ -766,9 +957,9 @@ class BrowserActivity : ComponentActivity() {
     private fun setupWebView(webView: WebView, onProgress: (Int) -> Unit, onTitle: (String) -> Unit) {
         val cm = CookieManager.getInstance()
         cm.setAcceptCookie(true)
-        // v1.4: cookie pihak ketiga MENYALA selalu. Dulu mati: sesi
-        // login lintas domain putus dan minta login berulang.
-        cm.setAcceptThirdPartyCookies(webView, true)
+        // Musepisu 1/2 cookie pihak ketiga menyala. Musepisu45 mati
+        // sebagai bagian lockdown tunnel.
+        cm.setAcceptThirdPartyCookies(webView, !BuildConfig.IS_TUNNEL_ONLY)
         // WebView pool sudah pernah dikonfigurasi (jembatan unduh +
         // pemati WebRTC sudah terpasang); WebView preload belum.
         val alreadyConfigured = webView.tag == "musepisu_configured"
@@ -779,13 +970,15 @@ class BrowserActivity : ComponentActivity() {
                 )
             } catch (_: Exception) {}
         }
+        installExitSpoof(webView)
 
         webView.settings.apply {
             javaScriptEnabled = true
+            setGeolocationEnabled(!BuildConfig.IS_TUNNEL_ONLY)
             domStorageEnabled = true
             databaseEnabled = true
             allowFileAccess = false
-            allowContentAccess = true
+            allowContentAccess = !BuildConfig.IS_TUNNEL_ONLY
             allowFileAccessFromFileURLs = false
             allowUniversalAccessFromFileURLs = false
             // v1.4 ngebut: cache penuh, gambar langsung, pre-raster.
@@ -797,13 +990,15 @@ class BrowserActivity : ComponentActivity() {
             }
             useWideViewPort = true
             loadWithOverviewMode = false
-            mediaPlaybackRequiresUserGesture = false
+            mediaPlaybackRequiresUserGesture = BuildConfig.IS_TUNNEL_ONLY
             setSupportZoom(true)
             builtInZoomControls = true
             displayZoomControls = false
-            setSupportMultipleWindows(true)
-            javaScriptCanOpenWindowsAutomatically = true
-            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            setSupportMultipleWindows(!BuildConfig.IS_TUNNEL_ONLY)
+            javaScriptCanOpenWindowsAutomatically = !BuildConfig.IS_TUNNEL_ONLY
+            mixedContentMode = if (BuildConfig.IS_TUNNEL_ONLY)
+                WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            else WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             userAgentString = if (baseUrl.contains("whatsapp.com")) DESKTOP_UA else MOBILE_UA
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 offscreenPreRaster = true
@@ -821,6 +1016,12 @@ class BrowserActivity : ComponentActivity() {
         }
 
         webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            if (BuildConfig.IS_TUNNEL_ONLY &&
+                !TunnelGate.isVerifiedFor(NetworkTunnel.load(this@BrowserActivity))
+            ) {
+                Toast.makeText(this@BrowserActivity, "Download diblokir: tunnel belum terverifikasi", Toast.LENGTH_LONG).show()
+                return@setDownloadListener
+            }
             val guessedName = URLUtil.guessFileName(url, contentDisposition, mimeType)
             if (url.startsWith("data:")) {
                 saveBase64ToDownloads(url, guessedName, mimeType ?: "application/octet-stream")
@@ -838,7 +1039,7 @@ class BrowserActivity : ComponentActivity() {
             // fetch di dalam halaman (ikut tunnel). Tunnel mati =
             // unduh direct seperti biasa, tidak ada blokir.
             val net = NetworkTunnel.load(this@BrowserActivity)
-            val tunnelActive =
+            val tunnelActive = BuildConfig.IS_TUNNEL_ONLY ||
                 (net.mode == TunnelMode.SSH && SshTunnel.isRunning.value) ||
                 (net.mode == TunnelMode.PROXY && net.proxyHost.isNotBlank() && net.proxyPort > 0)
             if (tunnelActive) {
@@ -877,6 +1078,27 @@ class BrowserActivity : ComponentActivity() {
         }
 
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                val url = request?.url?.toString() ?: return null
+                if (BuildConfig.IS_TUNNEL_ONLY &&
+                    (url.startsWith("http://") || url.startsWith("https://")) &&
+                    !TunnelGate.isVerifiedFor(NetworkTunnel.load(this@BrowserActivity))
+                ) {
+                    return WebResourceResponse(
+                        "text/plain",
+                        "utf-8",
+                        403,
+                        "Tunnel Locked",
+                        mapOf("Cache-Control" to "no-store"),
+                        java.io.ByteArrayInputStream(ByteArray(0))
+                    )
+                }
+                return super.shouldInterceptRequest(view, request)
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val url = request?.url?.toString() ?: return false
                 if (url.startsWith("https://")) {
@@ -884,6 +1106,7 @@ class BrowserActivity : ComponentActivity() {
                     return false
                 }
                 if (url.startsWith("http://")) {
+                    if (BuildConfig.IS_TUNNEL_ONLY) return true
                     // Naikkan ke https, jangan muat cleartext.
                     view?.loadUrl("https://" + url.removePrefix("http://"))
                     return true
@@ -891,6 +1114,7 @@ class BrowserActivity : ComponentActivity() {
                 if (url.startsWith("about:") || url.startsWith("blob:") || url.startsWith("data:")) {
                     return false
                 }
+                if (BuildConfig.IS_TUNNEL_ONLY) return true
                 // Skema eksternal (tel:, mailto:, intent:, dll): buka
                 // aplikasi tujuan seperti browser biasa.
                 return try {
@@ -916,6 +1140,7 @@ class BrowserActivity : ComponentActivity() {
                 if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                     view?.evaluateJavascript(WEBRTC_OFF_JS, null)
                 }
+                if (BuildConfig.IS_TUNNEL_ONLY && view != null) installExitSpoof(view)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -984,6 +1209,7 @@ class BrowserActivity : ComponentActivity() {
             }
 
             override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
+                if (BuildConfig.IS_TUNNEL_ONLY) return false
                 val popupDialog = Dialog(this@BrowserActivity, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
                 val popupWebView = WebView(this@BrowserActivity)
                 setupWebView(popupWebView, {}, {})
@@ -1105,6 +1331,14 @@ class BrowserActivity : ComponentActivity() {
             }
         }
         finish()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (BuildConfig.IS_TUNNEL_ONLY) {
+            TunnelGate.invalidate("aplikasi kembali aktif")
+            resumeTick++
+        }
     }
 
     override fun onPause() {

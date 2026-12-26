@@ -316,7 +316,7 @@ class CookieVault(private val context: Context) {
         } catch (_: Exception) {
             TunnelMode.DIRECT
         }
-        return NetSettings(
+        return NetworkTunnel.normalizeSettings(NetSettings(
             mode = mode,
             proxyType = o.optString("proxyType", "SOCKS5"),
             proxyHost = o.optString("proxyHost", "127.0.0.1"),
@@ -327,14 +327,13 @@ class CookieVault(private val context: Context) {
             sshPort = o.optInt("sshPort", 22),
             sshUser = o.optString("sshUser", ""),
             sshPass = o.optString("sshPass", ""),
-            // v1.4 mode bebas: gerbang IP & kunci ketat sudah dihapus,
-            // cookie pihak ketiga selalu menyala. Field tetap dibaca
-            // dari file lama supaya format import tidak berubah, tapi
-            // nilainya dinetralkan. Pengaturan SSH tetap dipulihkan.
-            strictLock = false,
-            blockIdForMuse = false,
-            allowThirdPartyCookies = true
-        )
+            // Format file tidak berubah. Musepisu 1/2 menetralkan
+            // gerbang lama; Musepisu45 mengaktifkan kunci dan
+            // mengarahkan DIRECT lama ke SSH/proxy.
+            strictLock = o.optBoolean("strictLock", false),
+            blockIdForMuse = o.optBoolean("blockIdForMuse", false),
+            allowThirdPartyCookies = o.optBoolean("allowThirdPartyCookies", true)
+        ))
     }
 
     fun exportAccountCookiesJson(account: AccountSlot): String {

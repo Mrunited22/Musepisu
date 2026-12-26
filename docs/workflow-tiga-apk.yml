@@ -1,0 +1,53 @@
+name: Build Musepisu APK
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repo
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Release APKs (Musepisu + Musepisu 2 + Musepisu45)
+        run: gradle assembleRelease --no-daemon
+
+      - name: Upload Musepisu Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Musepisu-release-apk
+          path: app/build/outputs/apk/utama/release/app-utama-release.apk
+          if-no-files-found: error
+
+      - name: Upload Musepisu 2 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Musepisu2-release-apk
+          path: app/build/outputs/apk/kedua/release/app-kedua-release.apk
+          if-no-files-found: error
+
+      - name: Upload Musepisu45 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Musepisu45-release-apk
+          path: app/build/outputs/apk/empatlima/release/app-empatlima-release.apk
+          if-no-files-found: error

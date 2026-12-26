@@ -1,6 +1,11 @@
 package com.mrunited.musepisu.data
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.os.Build
 import android.widget.Toast
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
@@ -10,7 +15,9 @@ import androidx.webkit.WebViewFeature
 import com.jcraft.jsch.ChannelDirectTCPIP
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.Session
+import com.mrunited.musepisu.BuildConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.DataInputStream
@@ -23,7 +30,9 @@ import java.net.Proxy
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URL
+import java.util.Base64
 import java.util.concurrent.Executors
+import kotlin.coroutines.resume
 
 enum class TunnelMode(val label: String) {
     DIRECT("Direct / VPN"),
@@ -42,16 +51,12 @@ data class NetSettings(
     val sshPort: Int = 22,
     val sshUser: String = "",
     val sshPass: String = "",
-    // v1.4 mode bebas (keputusan user 2026-12-19): gerbang anti-IP-
-    // Indonesia dan Kunci Ketat DIHAPUS. Tiga field ini dipertahankan
-    // hanya supaya file export/import lama tetap terbaca; nilainya
-    // tidak lagi menegakkan apa pun. SSH murni saklar manual opsional:
-    // nyala = lewat tunnel, mati/putus = direct, halaman tetap jalan.
-    val strictLock: Boolean = false,
-    val blockIdForMuse: Boolean = false,
-    // Cookie pihak ketiga selalu menyala sejak v1.4 (sesi login lintas
-    // domain tidak putus, tidak ada lagi login ulang gara-gara ini).
-    val allowThirdPartyCookies: Boolean = true
+    // Musepisu 1/2 tetap mode bebas v1.4. Musepisu45 memakai field
+    // yang sama untuk gerbang terkunci luar Indonesia. Format backup
+    // tidak berubah; nilai dinormalkan menurut flavor saat dibaca.
+    val strictLock: Boolean = BuildConfig.IS_TUNNEL_ONLY,
+    val blockIdForMuse: Boolean = BuildConfig.IS_TUNNEL_ONLY,
+    val allowThirdPartyCookies: Boolean = !BuildConfig.IS_TUNNEL_ONLY
 )
 
 data class IpStatus(
@@ -61,6 +66,7 @@ data class IpStatus(
     val flag: String = "🌐",
     val city: String = "",
     val timezone: String = "",
+    val timezoneOffsetMinutes: Int? = null,
     val loading: Boolean = false,
     val error: String? = null
 )
@@ -103,9 +109,10 @@ object SshTunnel {
 
     suspend fun connect(settings: NetSettings, context: Context? = null): Pair<Boolean, String> {
         if (context != null) appContext = context.applicationContext
-        lastSettings = settings
+        TunnelGate.invalidate("SSH sedang disambungkan ulang")
+        lastSettings = NetworkTunnel.normalizeSettings(settings)
         manualDisconnect = false
-        return connectInternal(settings)
+        return connectInternal(lastSettings!!)
     }
 
     private suspend fun connectInternal(settings: NetSettings): Pair<Boolean, String> = withContext(Dispatchers.IO) {
@@ -139,8 +146,9 @@ object SshTunnel {
             // Jaga proses tetap hidup di latar belakang (anti dibunuh Android).
             appContext?.let { ctx ->
                 TunnelKeepAliveService.start(ctx, "SSH terhubung • ${settings.sshHost.trim()}")
-                // Port SOCKS lokal bisa berubah tiap connect: arahkan ulang
-                // WebView ke port yang baru supaya halaman tidak nyangkut.
+                // Port SOCKS lokal bisa berubah tiap connect. Di
+                // Musepisu45 ini hanya memasang proxy; halaman tetap
+                // terkunci sampai TunnelGate memverifikasi negara IP.
                 NetworkTunnel.applyToWebView(ctx) {}
             }
             true to "SSH Terhubung!"
@@ -153,6 +161,7 @@ object SshTunnel {
     }
 
     fun disconnect() {
+        TunnelGate.invalidate("SSH diputus")
         // Putus manual oleh user: jangan sambung ulang otomatis.
         manualDisconnect = true
         reconnecting = false
@@ -160,8 +169,8 @@ object SshTunnel {
         statusText.value = "Terputus"
         appContext?.let { ctx ->
             TunnelKeepAliveService.stop(ctx)
-            // Arahkan WebView kembali direct supaya halaman yang sedang
-            // terbuka tetap jalan, tidak nyangkut ke port SOCKS mati.
+            // Musepisu 1/2 kembali direct. Musepisu45 dipasang proxy
+            // mati (fail-closed), tidak pernah direct.
             NetworkTunnel.applyToWebView(ctx) {}
         }
     }
@@ -213,7 +222,10 @@ object SshTunnel {
             }
             reconnecting = false
             if (!restored && !manualDisconnect) {
-                statusText.value = "SSH terputus, sambung ulang gagal. Halaman jalan direct; hubungkan manual di menu Jaringan."
+                statusText.value = if (BuildConfig.IS_TUNNEL_ONLY)
+                    "SSH terputus, sambung ulang gagal. Halaman tetap terkunci; hubungkan manual di menu Jaringan."
+                else
+                    "SSH terputus, sambung ulang gagal. Halaman jalan direct; hubungkan manual di menu Jaringan."
                 appContext?.let { ctx ->
                     TunnelKeepAliveService.stop(ctx)
                     NetworkTunnel.applyToWebView(ctx) {}
@@ -242,13 +254,13 @@ object SshTunnel {
             }
         }
         if (isRunning.value) {
+            TunnelGate.invalidate("Tunnel SSH terputus")
             isRunning.value = false
             localSocksPort = 0
             statusText.value = "Koneksi SSH terputus, menyambung ulang..."
-            // v1.4: tunnel putus TIDAK memblank/memblokir halaman.
-            // WebView langsung dialihkan direct selagi reconnect jalan
-            // di latar belakang; saat tunnel balik, connectInternal
-            // memasang lagi proxy ke port SOCKS yang baru.
+            // Musepisu 1/2 dialihkan direct selagi reconnect.
+            // Musepisu45 applyToWebView memasang proxy mati dan
+            // BrowserActivity mengosongkan halaman (fail-closed).
             appContext?.let { NetworkTunnel.applyToWebView(it) {} }
             scheduleReconnect()
         }
@@ -340,8 +352,251 @@ object SshTunnel {
     }
 }
 
+/**
+ * Gerbang khusus Musepisu45. Terverifikasi hanya sesudah:
+ * 1) ProxyController override terpasang ke SSH/proxy (tanpa DIRECT),
+ * 2) cek IP yang juga lewat tunnel/proxy menghasilkan negara != ID.
+ * Setiap putus/reconnect/ganti jaringan/resume menginvalidate bukti.
+ */
+object TunnelGate {
+    val verified = mutableStateOf(false)
+    val checking = mutableStateOf(false)
+    val statusText = mutableStateOf("Locked: tunnel not verified")
+    val verifiedExit = mutableStateOf<IpStatus?>(null)
+    @Volatile private var verifiedKey: String = ""
+    @Volatile private var generation: Long = 0L
+
+    fun invalidate(reason: String = "Tunnel perlu diverifikasi ulang") {
+        if (!BuildConfig.IS_TUNNEL_ONLY) return
+        generation++
+        verifiedKey = ""
+        verified.value = false
+        verifiedExit.value = null
+        statusText.value = "Locked: $reason"
+    }
+
+    fun isVerifiedFor(settings: NetSettings): Boolean {
+        if (!BuildConfig.IS_TUNNEL_ONLY) return true
+        val s = NetworkTunnel.normalizeSettings(settings)
+        if (!verified.value || verifiedKey != NetworkTunnel.routeKey(s)) return false
+        return when (s.mode) {
+            TunnelMode.SSH -> SshTunnel.isRunning.value && SshTunnel.localSocksPort > 0
+            TunnelMode.PROXY -> s.proxyHost.isNotBlank() && s.proxyPort in 1..65535
+            TunnelMode.DIRECT -> false
+        }
+    }
+
+    suspend fun verify(context: Context): IpStatus {
+        if (!BuildConfig.IS_TUNNEL_ONLY) return NetworkTunnel.fetchCurrentIp(context)
+        val ctx = context.applicationContext
+        NetworkTunnel.ensureNetworkWatch(ctx)
+        checking.value = true
+        try {
+            var settings = NetworkTunnel.load(ctx)
+            statusText.value = when (settings.mode) {
+                TunnelMode.SSH -> "Connecting SSH..."
+                TunnelMode.PROXY -> "Installing proxy..."
+                TunnelMode.DIRECT -> "Direct mode is unavailable"
+            }
+            if (settings.mode == TunnelMode.SSH && !SshTunnel.isRunning.value) {
+                if (settings.sshHost.isBlank() || settings.sshUser.isBlank()) {
+                    val err = IpStatus(error = "Enter SSH host and username first")
+                    statusText.value = "Locked: ${err.error}"
+                    return err
+                }
+                val (ok, msg) = SshTunnel.connect(settings, ctx)
+                if (!ok) {
+                    val err = IpStatus(error = msg)
+                    statusText.value = "Locked: SSH failed ($msg)"
+                    return err
+                }
+                settings = NetworkTunnel.load(ctx)
+            }
+            if (settings.mode == TunnelMode.PROXY &&
+                (settings.proxyHost.isBlank() || settings.proxyPort !in 1..65535)
+            ) {
+                val err = IpStatus(error = "Enter a valid proxy host and port")
+                statusText.value = "Locked: ${err.error}"
+                return err
+            }
+            if (!NetworkTunnel.applyProxyOverride(ctx)) {
+                val err = IpStatus(error = "This WebView does not support Proxy Override")
+                statusText.value = "Locked: ${err.error}"
+                return err
+            }
+            statusText.value = "Checking exit country and timezone through tunnel..."
+            val generationBeforeIpCheck = generation
+            val ip = NetworkTunnel.fetchCurrentIp(ctx, forceFresh = true)
+            val cc = ip.countryCode.trim().uppercase()
+            if (ip.error != null || ip.ip.isBlank() || cc.isBlank()) {
+                invalidate("exit IP check through tunnel failed")
+                return if (ip.error != null) ip else IpStatus(error = "Tunnel exit country was not readable")
+            }
+            if (cc == "ID") {
+                invalidate("tunnel exit is still Indonesia")
+                return ip.copy(error = "Tunnel exit is still Indonesia (${ip.ip})")
+            }
+            val exitTimezone = ip.timezone.trim()
+            val indonesianZones = setOf(
+                "Asia/Jakarta", "Asia/Pontianak", "Asia/Makassar", "Asia/Jayapura"
+            )
+            if (exitTimezone.isBlank() || exitTimezone in indonesianZones ||
+                exitTimezone !in java.util.TimeZone.getAvailableIDs()
+            ) {
+                invalidate("exit timezone missing or Indonesian")
+                return ip.copy(error = "Exit timezone missing or Indonesian: $exitTimezone")
+            }
+            val offsetMinutes = ip.timezoneOffsetMinutes
+                ?: NetworkTunnel.timezoneOffsetMinutes(exitTimezone)
+            val verifiedIp = ip.copy(timezoneOffsetMinutes = offsetMinutes)
+            // Bukti hanya sah bila tidak ada putus/ganti jaringan
+            // selama pemeriksaan berlangsung.
+            if (generation != generationBeforeIpCheck) {
+                // Putus/ganti jaringan selama cek IP membatalkan hasil.
+                invalidate("network changed during verification")
+                return IpStatus(error = "Network changed during verification")
+            }
+            verifiedKey = NetworkTunnel.routeKey(settings)
+            verifiedExit.value = verifiedIp
+            verified.value = true
+            statusText.value =
+                "Unlocked: ${verifiedIp.flag} ${verifiedIp.country} • ${verifiedIp.ip} • $exitTimezone"
+            return verifiedIp
+        } finally {
+            checking.value = false
+        }
+    }
+    fun localeForCountry(code: String): String = when (code.trim().uppercase()) {
+        "SG" -> "en-SG"; "US" -> "en-US"; "CA" -> "en-CA"; "GB", "UK" -> "en-GB"
+        "AU" -> "en-AU"; "NZ" -> "en-NZ"; "DE" -> "de-DE"; "NL" -> "nl-NL"
+        "FR" -> "fr-FR"; "JP" -> "ja-JP"; "KR" -> "ko-KR"; "HK" -> "en-HK"
+        "MY" -> "en-MY"; "PH" -> "en-PH"; "IN" -> "en-IN"; "AE" -> "en-AE"
+        else -> "en-US"
+    }
+
+    /**
+     * Best-effort document-start identity matching. Android WebView
+     * has no official per-WebView system timezone/locale API, so this
+     * overrides the JS surfaces sites commonly read. It does not
+     * change the Android clock/epoch or hardware/canvas/font signals.
+     */
+    fun exitSpoofJs(): String? {
+        val exit = verifiedExit.value ?: return null
+        if (!verified.value) return null
+        val tz = org.json.JSONObject.quote(exit.timezone)
+        val locale = org.json.JSONObject.quote(localeForCountry(exit.countryCode))
+        return """
+        (function(){
+          try {
+            var TZ=$tz, LOCALE=$locale;
+            var OriginalDTF=Intl.DateTimeFormat;
+            function offsetMinutesFor(date){
+              try {
+                var parts=new OriginalDTF('en-US',{timeZone:TZ,hourCycle:'h23',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'}).formatToParts(date);
+                var m={}; parts.forEach(function(p){m[p.type]=p.value;});
+                var asUTC=Date.UTC(+m.year,+m.month-1,+m.day,+m.hour,+m.minute,+m.second);
+                return Math.round((asUTC-date.getTime())/60000);
+              } catch(e){ return 0; }
+            }
+            Date.prototype.getTimezoneOffset=function(){ return -offsetMinutesFor(this); };
+            function WrappedDTF(locales,options){
+              var opts={}; if(options){for(var k in options)opts[k]=options[k];}
+              if(!opts.timeZone)opts.timeZone=TZ;
+              return Reflect.construct(OriginalDTF,[locales||LOCALE,opts],new.target||WrappedDTF);
+            }
+            WrappedDTF.prototype=OriginalDTF.prototype;
+            WrappedDTF.supportedLocalesOf=function(l,o){return OriginalDTF.supportedLocalesOf(l||LOCALE,o);};
+            try{Object.defineProperty(Intl,'DateTimeFormat',{value:WrappedDTF,configurable:true,writable:true});}catch(e){Intl.DateTimeFormat=WrappedDTF;}
+            var origResolved=OriginalDTF.prototype.resolvedOptions;
+            OriginalDTF.prototype.resolvedOptions=function(){
+              var r=origResolved.call(this); r.timeZone=TZ; r.locale=LOCALE; return r;
+            };
+            ['toLocaleString','toLocaleDateString','toLocaleTimeString'].forEach(function(name){
+              var orig=Date.prototype[name];
+              Date.prototype[name]=function(locales,options){
+                var opts={}; if(options){for(var k in options)opts[k]=options[k];}
+                if(!opts.timeZone)opts.timeZone=TZ;
+                return orig.call(this,locales||LOCALE,opts);
+              };
+            });
+            try{Object.defineProperty(navigator,'language',{get:function(){return LOCALE;},configurable:true});}catch(e){}
+            try{Object.defineProperty(navigator,'languages',{get:function(){return [LOCALE,'en-US','en'];},configurable:true});}catch(e){}
+          } catch(e){}
+        })();
+        """.trimIndent()
+    }
+
+}
+
 object NetworkTunnel {
     private const val PREF = "musepisu_net"
+    @Volatile private var networkWatchRegistered = false
+
+    /**
+     * Normalisasi menurut flavor tanpa mengubah format backup.
+     * Musepisu45 tidak mengenal DIRECT: backup lama mode DIRECT
+     * diarahkan ke SSH bila field SSH ada, ke proxy bila field proxy
+     * bermakna ada, selain itu SSH kosong yang tetap terkunci.
+     */
+    fun normalizeSettings(s: NetSettings): NetSettings {
+        if (!BuildConfig.IS_TUNNEL_ONLY) return s.copy(
+            strictLock = false,
+            blockIdForMuse = false,
+            allowThirdPartyCookies = true
+        )
+        val meaningfulProxy = s.proxyHost.isNotBlank() && s.proxyPort in 1..65535 &&
+            (s.proxyHost.trim() != "127.0.0.1" || s.proxyUser.isNotBlank() || s.proxyPass.isNotBlank())
+        val mode = when {
+            s.mode != TunnelMode.DIRECT -> s.mode
+            s.sshHost.isNotBlank() || s.sshUser.isNotBlank() -> TunnelMode.SSH
+            meaningfulProxy -> TunnelMode.PROXY
+            else -> TunnelMode.SSH
+        }
+        return s.copy(
+            mode = mode,
+            strictLock = true,
+            blockIdForMuse = true,
+            allowThirdPartyCookies = false
+        )
+    }
+
+    fun routeKey(s: NetSettings): String {
+        val n = normalizeSettings(s)
+        return when (n.mode) {
+            TunnelMode.DIRECT -> "DIRECT"
+            TunnelMode.PROXY -> "PROXY:${n.proxyType}:${n.proxyHost.trim()}:${n.proxyPort}:${n.proxyUser}"
+            TunnelMode.SSH -> "SSH:${n.sshHost.trim()}:${n.sshPort}:${n.sshUser.trim()}:${SshTunnel.localSocksPort}"
+        }
+    }
+
+    fun ensureNetworkWatch(context: Context) {
+        if (!BuildConfig.IS_TUNNEL_ONLY || networkWatchRegistered) return
+        synchronized(this) {
+            if (networkWatchRegistered) return
+            try {
+                val cm = context.applicationContext
+                    .getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                val request = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                cm.registerNetworkCallback(request, object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        TunnelGate.invalidate("jaringan berubah")
+                    }
+                    override fun onLost(network: Network) {
+                        TunnelGate.invalidate("jaringan terputus")
+                    }
+                    override fun onCapabilitiesChanged(
+                        network: Network,
+                        capabilities: NetworkCapabilities
+                    ) {
+                        TunnelGate.invalidate("jaringan berubah")
+                    }
+                })
+                networkWatchRegistered = true
+            } catch (_: Exception) {}
+        }
+    }
 
     // Cache hasil cek IP sukses 10 menit untuk pill dashboard, biar
     // tidak cek IP ulang tiap dashboard dibuka. Info saja, bukan gate.
@@ -412,7 +667,7 @@ object NetworkTunnel {
         val sp = context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
         val modeStr = sp.getString("mode", TunnelMode.DIRECT.name) ?: TunnelMode.DIRECT.name
         val mode = try { TunnelMode.valueOf(modeStr) } catch (_: Exception) { TunnelMode.DIRECT }
-        return NetSettings(
+        return normalizeSettings(NetSettings(
             mode = mode,
             proxyType = sp.getString("proxyType", "SOCKS5") ?: "SOCKS5",
             proxyHost = sp.getString("proxyHost", "127.0.0.1") ?: "127.0.0.1",
@@ -423,14 +678,17 @@ object NetworkTunnel {
             sshPort = sp.getInt("sshPort", 22),
             sshUser = sp.getString("sshUser", "") ?: "",
             sshPass = sp.getString("sshPass", "") ?: "",
-            // Nilai lama di penyimpanan dinetralkan (lihat NetSettings).
-            strictLock = false,
-            blockIdForMuse = false,
-            allowThirdPartyCookies = true
-        )
+            strictLock = sp.getBoolean("strictLock", BuildConfig.IS_TUNNEL_ONLY),
+            blockIdForMuse = sp.getBoolean("blockIdForMuse", BuildConfig.IS_TUNNEL_ONLY),
+            allowThirdPartyCookies = sp.getBoolean(
+                "allowThirdPartyCookies", !BuildConfig.IS_TUNNEL_ONLY
+            )
+        ))
     }
 
-    fun save(context: Context, s: NetSettings) {
+    fun save(context: Context, raw: NetSettings) {
+        val s = normalizeSettings(raw)
+        TunnelGate.invalidate("pengaturan jaringan berubah")
         context.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
             .putString("mode", s.mode.name)
             .putString("proxyType", s.proxyType)
@@ -451,57 +709,84 @@ object NetworkTunnel {
         cachedIpAtMs = 0L
     }
 
-    fun applyToWebView(context: Context, onReady: () -> Unit) {
+    /**
+     * Pasang ProxyController override. Musepisu45 TIDAK PERNAH
+     * clear override ke direct dan TIDAK PERNAH addDirect(): bila
+     * SSH/proxy belum siap, override diarahkan ke SOCKS lokal mati
+     * 127.0.0.1:9 supaya request nyasar gagal, bukan bocor IP asli.
+     */
+    suspend fun applyProxyOverride(context: Context): Boolean {
         val s = load(context)
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
             if (s.mode != TunnelMode.DIRECT) {
                 Toast.makeText(context, "WebView perangkat ini belum mendukung Proxy Override", Toast.LENGTH_SHORT).show()
             }
-            onReady()
-            return
+            return !BuildConfig.IS_TUNNEL_ONLY
         }
         val exec = ContextCompat.getMainExecutor(context)
-        try {
-            when (s.mode) {
-                TunnelMode.DIRECT -> {
-                    ProxyController.getInstance().clearProxyOverride(exec) { onReady() }
-                }
-                TunnelMode.PROXY -> {
-                    if (s.proxyHost.isBlank() || s.proxyPort <= 0) {
-                        // v1.4 mode bebas: proxy belum diisi = direct,
-                        // halaman tetap dimuat, tidak ada blokir.
-                        ProxyController.getInstance().clearProxyOverride(exec) { onReady() }
-                    } else {
-                        // Skema resmi androidx ProxyConfig untuk SOCKS adalah "socks",
-                        // bukan "socks5" (yang diam-diam gagal di sebagian perangkat).
-                        val scheme = if (s.proxyType == "SOCKS5") "socks" else "http"
-                        val b = ProxyConfig.Builder()
-                            .addProxyRule("$scheme://${s.proxyHost.trim()}:${s.proxyPort}")
-                            // Proxy mati di tengah jalan = fallback direct,
-                            // halaman tidak blank.
-                            .addDirect()
-                        ProxyController.getInstance().setProxyOverride(b.build(), exec) { onReady() }
+        return suspendCancellableCoroutine { cont ->
+            fun done(ok: Boolean) { if (cont.isActive) cont.resume(ok) }
+            try {
+                when (s.mode) {
+                    TunnelMode.DIRECT -> {
+                        if (BuildConfig.IS_TUNNEL_ONLY) {
+                            val dead = ProxyConfig.Builder()
+                                .addProxyRule("socks://127.0.0.1:9")
+                                .build()
+                            ProxyController.getInstance().setProxyOverride(dead, exec) { done(false) }
+                        } else {
+                            ProxyController.getInstance().clearProxyOverride(exec) { done(true) }
+                        }
+                    }
+                    TunnelMode.PROXY -> {
+                        if (s.proxyHost.isBlank() || s.proxyPort !in 1..65535) {
+                            if (BuildConfig.IS_TUNNEL_ONLY) {
+                                val dead = ProxyConfig.Builder()
+                                    .addProxyRule("socks://127.0.0.1:9")
+                                    .build()
+                                ProxyController.getInstance().setProxyOverride(dead, exec) { done(false) }
+                            } else {
+                                ProxyController.getInstance().clearProxyOverride(exec) { done(true) }
+                            }
+                        } else {
+                            val scheme = if (s.proxyType == "SOCKS5") "socks" else "http"
+                            val b = ProxyConfig.Builder()
+                                .addProxyRule("$scheme://${s.proxyHost.trim()}:${s.proxyPort}")
+                            if (!BuildConfig.IS_TUNNEL_ONLY) b.addDirect()
+                            ProxyController.getInstance().setProxyOverride(b.build(), exec) { done(true) }
+                        }
+                    }
+                    TunnelMode.SSH -> {
+                        val port = SshTunnel.localSocksPort
+                        if (SshTunnel.isRunning.value && port > 0) {
+                            val b = ProxyConfig.Builder()
+                                .addProxyRule("socks://127.0.0.1:$port")
+                            if (!BuildConfig.IS_TUNNEL_ONLY) b.addDirect()
+                            ProxyController.getInstance().setProxyOverride(b.build(), exec) { done(true) }
+                        } else if (BuildConfig.IS_TUNNEL_ONLY) {
+                            val dead = ProxyConfig.Builder()
+                                .addProxyRule("socks://127.0.0.1:9")
+                                .build()
+                            ProxyController.getInstance().setProxyOverride(dead, exec) { done(false) }
+                        } else {
+                            ProxyController.getInstance().clearProxyOverride(exec) { done(true) }
+                        }
                     }
                 }
-                TunnelMode.SSH -> {
-                    val port = SshTunnel.localSocksPort
-                    if (SshTunnel.isRunning.value && port > 0) {
-                        val b = ProxyConfig.Builder()
-                            .addProxyRule("socks://127.0.0.1:$port")
-                            // Tunnel putus di tengah jalan = fallback
-                            // direct selagi reconnect otomatis berjalan.
-                            .addDirect()
-                        ProxyController.getInstance().setProxyOverride(b.build(), exec) { onReady() }
-                    } else {
-                        // SSH mati/belum tersambung = direct. Klik akun
-                        // langsung memuat halaman, nol tunggu gate.
-                        ProxyController.getInstance().clearProxyOverride(exec) { onReady() }
-                    }
-                }
+            } catch (_: Exception) {
+                done(!BuildConfig.IS_TUNNEL_ONLY)
             }
-        } catch (e: Exception) {
-            onReady()
         }
+    }
+
+    fun applyToWebView(context: Context, onReady: () -> Unit) {
+        // Callback lama dipertahankan untuk Musepisu 1/2 dan pemanggil
+        // sinkron; hasil boolean dipakai TunnelGate lewat fungsi suspend.
+        val exec = ContextCompat.getMainExecutor(context)
+        Thread {
+            kotlinx.coroutines.runBlocking { applyProxyOverride(context.applicationContext) }
+            exec.execute { onReady() }
+        }.start()
     }
 
     suspend fun fetchCurrentIp(context: Context, forceFresh: Boolean = false): IpStatus = withContext(Dispatchers.IO) {
@@ -515,26 +800,43 @@ object NetworkTunnel {
                 return@withContext hit
             }
         }
-        val javaProxy = when (s.mode) {
-            TunnelMode.DIRECT -> Proxy.NO_PROXY
+        val javaProxy: Proxy = when (s.mode) {
+            TunnelMode.DIRECT -> {
+                if (BuildConfig.IS_TUNNEL_ONLY) {
+                    return@withContext IpStatus(error = "Mode direct tidak tersedia di Musepisu45")
+                }
+                Proxy.NO_PROXY
+            }
             TunnelMode.PROXY -> {
-                if (s.proxyHost.isBlank() || s.proxyPort <= 0) {
-                    // Proxy belum diisi: cek IP direct apa adanya
-                    // (pill dashboard info saja, bukan gate).
+                if (s.proxyHost.isBlank() || s.proxyPort !in 1..65535) {
+                    if (BuildConfig.IS_TUNNEL_ONLY) {
+                        return@withContext IpStatus(error = "Proxy belum diisi")
+                    }
                     Proxy.NO_PROXY
-                } else
-                Proxy(
+                } else Proxy(
                     if (s.proxyType == "SOCKS5") Proxy.Type.SOCKS else Proxy.Type.HTTP,
-                    InetSocketAddress(s.proxyHost.trim(), s.proxyPort)
+                    // createUnresolved: DNS nama proxy/tujuan tidak
+                    // diselesaikan lokal untuk SOCKS.
+                    InetSocketAddress.createUnresolved(s.proxyHost.trim(), s.proxyPort)
                 )
             }
             TunnelMode.SSH -> {
                 if (SshTunnel.isRunning.value && SshTunnel.localSocksPort > 0) {
                     Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", SshTunnel.localSocksPort))
+                } else if (BuildConfig.IS_TUNNEL_ONLY) {
+                    return@withContext IpStatus(error = "SSH belum terhubung")
                 } else {
-                    // SSH mati: tampilkan IP direct apa adanya.
                     Proxy.NO_PROXY
                 }
+            }
+        }
+        fun addProxyAuth(conn: HttpURLConnection) {
+            if (s.mode == TunnelMode.PROXY && s.proxyType != "SOCKS5" && s.proxyUser.isNotBlank()) {
+                val raw = "${s.proxyUser}:${s.proxyPass}".toByteArray(Charsets.UTF_8)
+                conn.setRequestProperty(
+                    "Proxy-Authorization",
+                    "Basic " + Base64.getEncoder().encodeToString(raw)
+                )
             }
         }
 
@@ -544,6 +846,7 @@ object NetworkTunnel {
                 connectTimeout = 4000
                 readTimeout = 4000
                 setRequestProperty("User-Agent", "Mozilla/5.0")
+                addProxyAuth(this)
             }
             val body = conn.inputStream.bufferedReader().readText()
             val obj = JSONObject(body)
@@ -558,7 +861,9 @@ object NetworkTunnel {
                         countryCode = cc,
                         flag = countryCodeToFlag(cc),
                         city = obj.optString("city", ""),
-                        timezone = obj.optJSONObject("timezone")?.optString("id", "") ?: ""
+                        timezone = obj.optJSONObject("timezone")?.optString("id", "") ?: "",
+                        timezoneOffsetMinutes = obj.optJSONObject("timezone")
+                            ?.let { if (it.has("offset")) it.optInt("offset") / 60 else null }
                     )
                 )
             }
@@ -570,6 +875,7 @@ object NetworkTunnel {
                 connectTimeout = 4000
                 readTimeout = 4000
                 setRequestProperty("User-Agent", "Mozilla/5.0")
+                addProxyAuth(this)
             }
             val obj = JSONObject(conn.inputStream.bufferedReader().readText())
             val cc = obj.optString("country", "")
@@ -579,12 +885,19 @@ object NetworkTunnel {
                 countryCode = cc,
                 flag = countryCodeToFlag(cc),
                 city = obj.optString("city", ""),
-                timezone = obj.optString("timezone", "")
+                timezone = obj.optString("timezone", ""),
+                timezoneOffsetMinutes = obj.optString("timezone", "")
+                    .takeIf { it.isNotBlank() }?.let { timezoneOffsetMinutes(it) }
             )
         } catch (e: Exception) {
             IpStatus(error = "Gagal cek IP")
         }
         cacheIpIfGood(context, cacheKey, fallback)
+    }
+
+    fun timezoneOffsetMinutes(timezoneId: String): Int {
+        val tz = java.util.TimeZone.getTimeZone(timezoneId)
+        return tz.getOffset(System.currentTimeMillis()) / 60000
     }
 
     fun timezoneForCountry(code: String): Triple<String, Int, String> {

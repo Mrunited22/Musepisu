@@ -65,6 +65,16 @@ class MainActivity : ComponentActivity() {
         BrowserActivity.trimPool(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
     }
 
+    override fun attachBaseContext(newBase: android.content.Context) {
+        if (BuildConfig.IS_TUNNEL_ONLY) {
+            val config = android.content.res.Configuration(newBase.resources.configuration)
+            config.setLocale(java.util.Locale.US)
+            super.attachBaseContext(newBase.createConfigurationContext(config))
+        } else {
+            super.attachBaseContext(newBase)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val vault = CookieVault(this)
@@ -128,7 +138,11 @@ fun OnepisuDashboard(vault: CookieVault) {
     fun refreshIp() {
         ipStatus = ipStatus.copy(loading = true, error = null)
         scope.launch {
-            ipStatus = NetworkTunnel.fetchCurrentIp(context)
+            ipStatus = if (BuildConfig.IS_TUNNEL_ONLY) {
+                TunnelGate.verify(context)
+            } else {
+                NetworkTunnel.fetchCurrentIp(context)
+            }
             lastIp = NetworkTunnel.loadLastIp(context)
         }
     }
@@ -156,7 +170,9 @@ fun OnepisuDashboard(vault: CookieVault) {
             val account = state.accounts.find { it.id == activeId } ?: return@launch
             val svc = state.services.find { it.id == account.serviceId } ?: return@launch
             val net = NetworkTunnel.load(context)
-            val routeReady = when (net.mode) {
+            val routeReady = if (BuildConfig.IS_TUNNEL_ONLY) {
+                TunnelGate.isVerifiedFor(net)
+            } else when (net.mode) {
                 TunnelMode.DIRECT -> true
                 TunnelMode.SSH -> SshTunnel.isRunning.value
                 TunnelMode.PROXY -> net.proxyHost.isNotBlank() && net.proxyPort > 0
@@ -178,7 +194,9 @@ fun OnepisuDashboard(vault: CookieVault) {
             // Pengaturan SSH/proxy dari file langsung diterapkan, sama
             // seperti disimpan dari menu Jaringan.
             NetworkTunnel.save(context, net)
-            netSettings = net
+            netSettings = NetworkTunnel.load(context)
+            TunnelGate.invalidate("backup baru diimport")
+            NetworkTunnel.applyToWebView(context) {}
             if (SshTunnel.isRunning.value) {
                 // Putus tunnel lama: pengaturan sudah diganti hasil import,
                 // buka akun berikutnya akan connect ulang dengan yang baru.
@@ -289,8 +307,10 @@ fun OnepisuDashboard(vault: CookieVault) {
             // menyalakannya manual (tunnel sedang jalan); SSH mati =
             // direct, tidak ada auto-connect yang mengganggu performa.
             // Proxy manual yang dipilih user dipasang tanpa menunggu.
-            if (netSettings.mode == TunnelMode.PROXY) {
-                NetworkTunnel.applyToWebView(context) {}
+            if (BuildConfig.IS_TUNNEL_ONLY || netSettings.mode == TunnelMode.PROXY) {
+                // Musepisu45: pasang tunnel/proxy mati dulu. Browser
+                // tetap terkunci sampai negara exit terverifikasi.
+                NetworkTunnel.applyProxyOverride(context)
             }
             vault.prepareWebViewForAccount(account.id, emptyList())
             appState = vault.loadState()
@@ -351,9 +371,9 @@ fun OnepisuDashboard(vault: CookieVault) {
                 }
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(if (BuildConfig.IS_SECOND) "Musepisu 2" else "Musepisu", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
-                    Text("Semua akun Muse • Satu Aplikasi", color = Color(0xFF3E6FD9), fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Text("v1.4.5 • ${appState.accounts.size} slot akun tersimpan", color = TextSecondary, fontSize = 11.sp)
+                    Text(when { BuildConfig.IS_TUNNEL_ONLY -> "Musepisu45"; BuildConfig.IS_SECOND -> "Musepisu 2"; else -> "Musepisu" }, color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(if (BuildConfig.IS_TUNNEL_ONLY) "Locked outside Indonesia • SSH/Proxy only" else "Semua akun Muse • Satu Aplikasi", color = Color(0xFF3E6FD9), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text("v${BuildConfig.VERSION_NAME} • ${appState.accounts.size} slot akun tersimpan", color = TextSecondary, fontSize = 11.sp)
                 }
             }
 
@@ -435,8 +455,14 @@ fun OnepisuDashboard(vault: CookieVault) {
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = if (sshRunning) "SSH menyala: halaman lewat tunnel."
-                        else "SSH mati: halaman jalan direct.",
+                        text = when {
+                            BuildConfig.IS_TUNNEL_ONLY && TunnelGate.verified.value ->
+                                "Verified non-Indonesia exit: pages unlocked."
+                            BuildConfig.IS_TUNNEL_ONLY ->
+                                "Exit not verified: pages locked, never direct."
+                            sshRunning -> "SSH menyala: halaman lewat tunnel."
+                            else -> "SSH mati: halaman jalan direct."
+                        },
                         color = TextSecondary,
                         fontSize = 11.sp
                     )
@@ -1077,7 +1103,7 @@ fun OnepisuDashboard(vault: CookieVault) {
             onDismiss = { showNetworkDialog = false },
             onSave = { next ->
                 NetworkTunnel.save(context, next)
-                netSettings = next
+                netSettings = NetworkTunnel.load(context)
                 if (next.mode != TunnelMode.SSH && SshTunnel.isRunning.value) {
                     SshTunnel.disconnect()
                 }
@@ -1089,11 +1115,11 @@ fun OnepisuDashboard(vault: CookieVault) {
             },
             onConnectSsh = { next ->
                 NetworkTunnel.save(context, next)
-                netSettings = next
+                netSettings = NetworkTunnel.load(context)
                 BrowserActivity.poolClear()
                 scope.launch {
                     requestNotifPermissionIfNeeded()
-                    val (ok, msg) = SshTunnel.connect(next, context)
+                    val (ok, msg) = SshTunnel.connect(netSettings, context)
                     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                     if (ok) refreshIp()
                 }
@@ -1107,7 +1133,7 @@ fun OnepisuDashboard(vault: CookieVault) {
             },
             onRefreshIp = { next ->
                 NetworkTunnel.save(context, next)
-                netSettings = next
+                netSettings = NetworkTunnel.load(context)
                 refreshIp()
             }
         )

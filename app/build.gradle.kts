@@ -11,8 +11,8 @@ android {
         applicationId = "com.mrunited.musepisu"
         minSdk = 24
         targetSdk = 34
-        versionCode = 11
-        versionName = "1.4.5"
+        versionCode = 12
+        versionName = "1.4.6"
     }
 
     flavorDimensions += "app"
@@ -22,12 +22,21 @@ android {
             applicationId = "com.mrunited.musepisu"
             resValue("string", "app_name", "Musepisu")
             buildConfigField("boolean", "IS_SECOND", "false")
+            buildConfigField("boolean", "IS_TUNNEL_ONLY", "false")
+        }
+        create("empatlima") {
+            dimension = "app"
+            applicationId = "com.mrunited.musepisu45"
+            resValue("string", "app_name", "Musepisu45")
+            buildConfigField("boolean", "IS_SECOND", "false")
+            buildConfigField("boolean", "IS_TUNNEL_ONLY", "true")
         }
         create("kedua") {
             dimension = "app"
             applicationId = "com.mrunited.musepisu2"
             resValue("string", "app_name", "Musepisu 2")
             buildConfigField("boolean", "IS_SECOND", "true")
+            buildConfigField("boolean", "IS_TUNNEL_ONLY", "false")
         }
     }
 
