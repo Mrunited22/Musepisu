@@ -37,7 +37,8 @@ import kotlin.coroutines.resume
 enum class TunnelMode(val label: String) {
     DIRECT("Direct / VPN"),
     SSH("SSH Gratis"),
-    PROXY("Proxy Manual")
+    PROXY("Proxy Manual"),
+    EXTERNAL_VPN("VPN Eksternal")
 }
 
 data class NetSettings(
@@ -354,8 +355,11 @@ object SshTunnel {
 
 /**
  * Gerbang khusus Musepisu45. Terverifikasi hanya sesudah:
- * 1) ProxyController override terpasang ke SSH/proxy (tanpa DIRECT),
- * 2) cek IP yang juga lewat tunnel/proxy menghasilkan negara != ID.
+ * 1) SSH/proxy override terpasang tanpa DIRECT, atau VPN eksternal
+ *    terdeteksi sebagai transport aktif Android,
+ * 2) cek IP lewat rute itu menghasilkan negara + timezone != ID.
+ * Mode VPN eksternal baru membersihkan ProxyController override
+ * sesudah bukti itu lolos, supaya WebView memakai VPN sistem.
  * Setiap putus/reconnect/ganti jaringan/resume menginvalidate bukti.
  */
 object TunnelGate {
@@ -382,8 +386,18 @@ object TunnelGate {
         return when (s.mode) {
             TunnelMode.SSH -> SshTunnel.isRunning.value && SshTunnel.localSocksPort > 0
             TunnelMode.PROXY -> s.proxyHost.isNotBlank() && s.proxyPort in 1..65535
+            // Tanpa Context, bukti VPN hanya sah bersama callback
+            // invalidate + pemeriksaan transport di Browser/Main.
+            TunnelMode.EXTERNAL_VPN -> true
             TunnelMode.DIRECT -> false
         }
+    }
+
+    fun isVerifiedFor(context: Context, settings: NetSettings): Boolean {
+        if (!isVerifiedFor(settings)) return false
+        val s = NetworkTunnel.normalizeSettings(settings)
+        return s.mode != TunnelMode.EXTERNAL_VPN ||
+            NetworkTunnel.hasExternalVpn(context)
     }
 
     suspend fun verify(context: Context): IpStatus {
@@ -396,7 +410,21 @@ object TunnelGate {
             statusText.value = when (settings.mode) {
                 TunnelMode.SSH -> "Connecting SSH..."
                 TunnelMode.PROXY -> "Installing proxy..."
+                TunnelMode.EXTERNAL_VPN -> "Checking external VPN..."
                 TunnelMode.DIRECT -> "Direct mode is unavailable"
+            }
+            if (settings.mode == TunnelMode.EXTERNAL_VPN &&
+                !NetworkTunnel.hasExternalVpn(ctx)
+            ) {
+                // Jangan cek IP sama sekali tanpa transport VPN:
+                // cek itu sendiri akan keluar lewat IP asli.
+                NetworkTunnel.installDeadProxyOverride(ctx)
+                val err = IpStatus(
+                    error = "External VPN is off. Turn on your VPN app first."
+                )
+                invalidate("external VPN is off")
+                statusText.value = "Locked: ${err.error}"
+                return err
             }
             if (settings.mode == TunnelMode.SSH && !SshTunnel.isRunning.value) {
                 if (settings.sshHost.isBlank() || settings.sshUser.isBlank()) {
@@ -419,21 +447,45 @@ object TunnelGate {
                 statusText.value = "Locked: ${err.error}"
                 return err
             }
-            if (!NetworkTunnel.applyProxyOverride(ctx)) {
+            // VPN eksternal yang belum terverifikasi tetap dipasangi
+            // proxy mati untuk WebView selagi cek IP Java berjalan
+            // lewat rute sistem/VPN. Override baru dibersihkan
+            // sesudah negara + timezone terbukti non-Indonesia.
+            // Verifikasi berkala yang sudah unlocked tidak diputus.
+            val overrideReady = if (settings.mode == TunnelMode.EXTERNAL_VPN) {
+                if (verified.value && verifiedKey == NetworkTunnel.routeKey(settings)) {
+                    true
+                } else {
+                    NetworkTunnel.installDeadProxyOverride(ctx)
+                }
+            } else {
+                NetworkTunnel.applyProxyOverride(ctx)
+            }
+            if (!overrideReady) {
                 val err = IpStatus(error = "This WebView does not support Proxy Override")
                 statusText.value = "Locked: ${err.error}"
                 return err
             }
-            statusText.value = "Checking exit country and timezone through tunnel..."
+            statusText.value = if (settings.mode == TunnelMode.EXTERNAL_VPN) {
+                "Checking exit country and timezone through external VPN..."
+            } else {
+                "Checking exit country and timezone through tunnel..."
+            }
             val generationBeforeIpCheck = generation
             val ip = NetworkTunnel.fetchCurrentIp(ctx, forceFresh = true)
             val cc = ip.countryCode.trim().uppercase()
             if (ip.error != null || ip.ip.isBlank() || cc.isBlank()) {
                 invalidate("exit IP check through tunnel failed")
+                if (settings.mode == TunnelMode.EXTERNAL_VPN) {
+                    NetworkTunnel.installDeadProxyOverride(ctx)
+                }
                 return if (ip.error != null) ip else IpStatus(error = "Tunnel exit country was not readable")
             }
             if (cc == "ID") {
                 invalidate("tunnel exit is still Indonesia")
+                if (settings.mode == TunnelMode.EXTERNAL_VPN) {
+                    NetworkTunnel.installDeadProxyOverride(ctx)
+                }
                 return ip.copy(error = "Tunnel exit is still Indonesia (${ip.ip})")
             }
             val exitTimezone = ip.timezone.trim()
@@ -444,6 +496,9 @@ object TunnelGate {
                 exitTimezone !in java.util.TimeZone.getAvailableIDs()
             ) {
                 invalidate("exit timezone missing or Indonesian")
+                if (settings.mode == TunnelMode.EXTERNAL_VPN) {
+                    NetworkTunnel.installDeadProxyOverride(ctx)
+                }
                 return ip.copy(error = "Exit timezone missing or Indonesian: $exitTimezone")
             }
             val offsetMinutes = ip.timezoneOffsetMinutes
@@ -454,11 +509,30 @@ object TunnelGate {
             if (generation != generationBeforeIpCheck) {
                 // Putus/ganti jaringan selama cek IP membatalkan hasil.
                 invalidate("network changed during verification")
+                if (settings.mode == TunnelMode.EXTERNAL_VPN) {
+                    NetworkTunnel.installDeadProxyOverride(ctx)
+                }
                 return IpStatus(error = "Network changed during verification")
+            }
+            if (settings.mode == TunnelMode.EXTERNAL_VPN &&
+                !NetworkTunnel.hasExternalVpn(ctx)
+            ) {
+                invalidate("external VPN disconnected during verification")
+                NetworkTunnel.installDeadProxyOverride(ctx)
+                return IpStatus(error = "External VPN disconnected during verification")
             }
             verifiedKey = NetworkTunnel.routeKey(settings)
             verifiedExit.value = verifiedIp
             verified.value = true
+            if (settings.mode == TunnelMode.EXTERNAL_VPN &&
+                !NetworkTunnel.applyProxyOverride(ctx)
+            ) {
+                // Tanpa Proxy Override tidak ada rem fail-closed
+                // saat VPN eksternal putus: jangan unlock.
+                invalidate("Proxy Override unavailable for external VPN lock")
+                NetworkTunnel.installDeadProxyOverride(ctx)
+                return IpStatus(error = "This WebView does not support Proxy Override")
+            }
             statusText.value =
                 "Unlocked: ${verifiedIp.flag} ${verifiedIp.country} • ${verifiedIp.ip} • $exitTimezone"
             return verifiedIp
@@ -540,6 +614,11 @@ object NetworkTunnel {
      */
     fun normalizeSettings(s: NetSettings): NetSettings {
         if (!BuildConfig.IS_TUNNEL_ONLY) return s.copy(
+            // VPN eksternal hanya gerbang Musepisu45. Di Musepisu
+            // 1/2 mode itu dinormalkan ke perilaku lama (direct,
+            // yang tetap ikut VPN sistem bila user menyalakannya),
+            // tanpa membuang field SSH/proxy dari backup.
+            mode = if (s.mode == TunnelMode.EXTERNAL_VPN) TunnelMode.DIRECT else s.mode,
             strictLock = false,
             blockIdForMuse = false,
             allowThirdPartyCookies = true
@@ -565,6 +644,7 @@ object NetworkTunnel {
         return when (n.mode) {
             TunnelMode.DIRECT -> "DIRECT"
             TunnelMode.PROXY -> "PROXY:${n.proxyType}:${n.proxyHost.trim()}:${n.proxyPort}:${n.proxyUser}"
+            TunnelMode.EXTERNAL_VPN -> "EXTERNAL_VPN"
             TunnelMode.SSH -> "SSH:${n.sshHost.trim()}:${n.sshPort}:${n.sshUser.trim()}:${SshTunnel.localSocksPort}"
         }
     }
@@ -593,8 +673,51 @@ object NetworkTunnel {
                         TunnelGate.invalidate("jaringan berubah")
                     }
                 })
+                // Callback khusus transport VPN: VPN eksternal
+                // muncul/hilang/berubah langsung membatalkan bukti,
+                // Browser mengunci halaman dan memasang proxy mati.
+                val vpnRequest = NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                cm.registerNetworkCallback(vpnRequest, object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        TunnelGate.invalidate("VPN eksternal berubah")
+                    }
+                    override fun onLost(network: Network) {
+                        TunnelGate.invalidate("VPN eksternal terputus")
+                    }
+                    override fun onCapabilitiesChanged(
+                        network: Network,
+                        capabilities: NetworkCapabilities
+                    ) {
+                        if (!capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                            TunnelGate.invalidate("VPN eksternal terputus")
+                        } else {
+                            TunnelGate.invalidate("VPN eksternal berubah")
+                        }
+                    }
+                })
                 networkWatchRegistered = true
             } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * VPN eksternal hanya diakui bila jaringan default aplikasi ini
+     * benar-benar bertransport VPN. Memakai activeNetwork (bukan
+     * semua network) supaya split-tunneling yang mengecualikan
+     * Musepisu45 tidak memberi bukti palsu.
+     */
+    fun hasExternalVpn(context: Context): Boolean {
+        return try {
+            val cm = context.applicationContext
+                .getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -607,6 +730,7 @@ object NetworkTunnel {
     private fun ipCacheKey(s: NetSettings): String = when (s.mode) {
         TunnelMode.DIRECT -> "DIRECT"
         TunnelMode.PROXY -> "PROXY:${s.proxyType}:${s.proxyHost.trim()}:${s.proxyPort}"
+        TunnelMode.EXTERNAL_VPN -> "EXTERNAL_VPN"
         TunnelMode.SSH -> "SSH:${s.sshHost.trim()}:${s.sshPort}:${SshTunnel.localSocksPort}"
     }
 
@@ -710,10 +834,35 @@ object NetworkTunnel {
     }
 
     /**
+     * Rem fail-closed Musepisu45: override ke SOCKS lokal mati
+     * 127.0.0.1:9. Mengembalikan true hanya bila override benar
+     * terpasang; false bila WebView tidak mendukung Proxy Override.
+     */
+    suspend fun installDeadProxyOverride(context: Context): Boolean {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+            return false
+        }
+        val exec = ContextCompat.getMainExecutor(context)
+        return suspendCancellableCoroutine { cont ->
+            fun done(ok: Boolean) { if (cont.isActive) cont.resume(ok) }
+            try {
+                val dead = ProxyConfig.Builder()
+                    .addProxyRule("socks://127.0.0.1:9")
+                    .build()
+                ProxyController.getInstance().setProxyOverride(dead, exec) { done(true) }
+            } catch (_: Exception) {
+                done(false)
+            }
+        }
+    }
+
+    /**
      * Pasang ProxyController override. Musepisu45 TIDAK PERNAH
-     * clear override ke direct dan TIDAK PERNAH addDirect(): bila
-     * SSH/proxy belum siap, override diarahkan ke SOCKS lokal mati
-     * 127.0.0.1:9 supaya request nyasar gagal, bukan bocor IP asli.
+     * addDirect(). Override hanya dibersihkan pada mode VPN
+     * eksternal yang sudah terverifikasi non-Indonesia dan transport
+     * VPN masih aktif, supaya WebView memakai VPN sistem; selain
+     * itu SSH/proxy belum siap atau VPN belum terbukti diarahkan ke
+     * SOCKS lokal mati supaya request nyasar gagal, bukan bocor.
      */
     suspend fun applyProxyOverride(context: Context): Boolean {
         val s = load(context)
@@ -754,6 +903,23 @@ object NetworkTunnel {
                                 .addProxyRule("$scheme://${s.proxyHost.trim()}:${s.proxyPort}")
                             if (!BuildConfig.IS_TUNNEL_ONLY) b.addDirect()
                             ProxyController.getInstance().setProxyOverride(b.build(), exec) { done(true) }
+                        }
+                    }
+                    TunnelMode.EXTERNAL_VPN -> {
+                        if (BuildConfig.IS_TUNNEL_ONLY &&
+                            TunnelGate.isVerifiedFor(context, s)
+                        ) {
+                            // Bukti negara/timezone sudah lolos dan
+                            // transport VPN masih hidup: WebView
+                            // memakai rute sistem = VPN eksternal.
+                            ProxyController.getInstance().clearProxyOverride(exec) { done(true) }
+                        } else if (BuildConfig.IS_TUNNEL_ONLY) {
+                            val dead = ProxyConfig.Builder()
+                                .addProxyRule("socks://127.0.0.1:9")
+                                .build()
+                            ProxyController.getInstance().setProxyOverride(dead, exec) { done(false) }
+                        } else {
+                            ProxyController.getInstance().clearProxyOverride(exec) { done(true) }
                         }
                     }
                     TunnelMode.SSH -> {
@@ -819,6 +985,15 @@ object NetworkTunnel {
                     // diselesaikan lokal untuk SOCKS.
                     InetSocketAddress.createUnresolved(s.proxyHost.trim(), s.proxyPort)
                 )
+            }
+            TunnelMode.EXTERNAL_VPN -> {
+                // NO_PROXY di sini berarti rute sistem Android,
+                // yang hanya boleh dipakai bila transport VPN aktif.
+                // Tanpa VPN, jangan cek IP: ceknya sendiri bocor.
+                if (BuildConfig.IS_TUNNEL_ONLY && !hasExternalVpn(context)) {
+                    return@withContext IpStatus(error = "VPN eksternal belum menyala")
+                }
+                Proxy.NO_PROXY
             }
             TunnelMode.SSH -> {
                 if (SshTunnel.isRunning.value && SshTunnel.localSocksPort > 0) {

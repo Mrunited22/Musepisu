@@ -267,7 +267,7 @@ fun NetworkTunnelDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = CardWhite,
-        title = { Text(if (BuildConfig.IS_TUNNEL_ONLY) "Musepisu45: SSH / Proxy Terkunci" else "Jaringan: SSH & Proxy", color = TextPrimary, fontWeight = FontWeight.Bold) },
+        title = { Text(if (BuildConfig.IS_TUNNEL_ONLY) "Musepisu45: SSH / Proxy / VPN Terkunci" else "Jaringan: SSH & Proxy", color = TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -297,7 +297,10 @@ fun NetworkTunnelDialog(
 
                 // Mode Selector
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    TunnelMode.entries.filter { !BuildConfig.IS_TUNNEL_ONLY || it != TunnelMode.DIRECT }.forEach { m ->
+                    TunnelMode.entries.filter {
+                        if (BuildConfig.IS_TUNNEL_ONLY) it != TunnelMode.DIRECT
+                        else it != TunnelMode.EXTERNAL_VPN
+                    }.forEach { m ->
                         val selected = mode == m
                         Box(
                             contentAlignment = Alignment.Center,
@@ -310,7 +313,12 @@ fun NetworkTunnelDialog(
                                 .padding(vertical = 8.dp)
                         ) {
                             Text(
-                                text = m.label,
+                                text = if (BuildConfig.IS_TUNNEL_ONLY) when (m) {
+                                    TunnelMode.SSH -> "SSH"
+                                    TunnelMode.PROXY -> "Proxy"
+                                    TunnelMode.EXTERNAL_VPN -> "VPN Luar"
+                                    TunnelMode.DIRECT -> m.label
+                                } else m.label,
                                 color = if (selected) Color.White else TextSecondary,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
@@ -395,6 +403,19 @@ fun NetworkTunnelDialog(
                             fontWeight = FontWeight.Bold
                         )
                     }
+                } else if (mode == TunnelMode.EXTERNAL_VPN) {
+                    Text(
+                        "Turn on your external VPN app first (WireGuard, OpenVPN, or another VPN) " +
+                            "with a non-Indonesia server, then save and refresh the IP check. " +
+                            "Pages unlock only after Android reports an active VPN and the exit " +
+                            "country/timezone are verified non-Indonesia. If the VPN drops, " +
+                            "the page locks immediately and never falls back to your real IP.\n\n" +
+                            "Strongest kill switch: in Android Settings > Network & internet > VPN, " +
+                            "enable Always-on VPN and Block connections without VPN for that VPN app. " +
+                            "If the VPN app uses split tunneling, Musepisu45 must be included in the VPN.",
+                        color = TextSecondary,
+                        fontSize = 11.sp
+                    )
                 } else {
                     if (BuildConfig.IS_TUNNEL_ONLY) {
                         Text(
@@ -468,7 +489,7 @@ fun AboutOnepisuDialog(onDismiss: () -> Unit) {
                 text = "Semua akun Muse dalam satu aplikasi, fokus Muse saja.\n\n" +
                     "• Multi-Akun Muse: 9 slot akun Muse siap pakai, klik + untuk menambah slot. Akun terakhir tetap hidup di latar belakang, jadi pindah akun terasa instan.\n\n" +
                     if (BuildConfig.IS_TUNNEL_ONLY)
-                        "• Locked Outside Indonesia: SSH/proxy only, never direct. Pages unlock after exit country/timezone verification. Disconnect/network change locks and blanks the page, reconnects the same server, verifies again, then unlocks. JS timezone/locale follow the verified exit on a best-effort basis.\n\n"
+                        "• Locked Outside Indonesia: SSH, proxy, or external VPN only, never direct. Pages unlock after exit country/timezone verification. Disconnect/network change locks and blanks the page, then verifies again before unlocking. For external VPN, enable Android Always-on VPN + Block connections without VPN for the strongest kill switch. JS timezone/locale follow the verified exit on a best-effort basis.\n\n"
                     else
                         "• Mode Bebas + SSH Opsional: klik akun langsung membuka halaman, tanpa pemeriksaan IP dan tanpa blokir. SSH menyala = lewat tunnel, SSH mati/putus = direct (Muse bisa menolak wilayah IP Indonesia). Atur di menu Jaringan.\n\n" +
                     "• Fullscreen & Split Screen: Di dalam browser, tekan tombol Full untuk layar penuh 100% atau Split untuk Google 55%/45%.\n\n" +

@@ -171,11 +171,12 @@ fun OnepisuDashboard(vault: CookieVault) {
             val svc = state.services.find { it.id == account.serviceId } ?: return@launch
             val net = NetworkTunnel.load(context)
             val routeReady = if (BuildConfig.IS_TUNNEL_ONLY) {
-                TunnelGate.isVerifiedFor(net)
+                TunnelGate.isVerifiedFor(context, net)
             } else when (net.mode) {
                 TunnelMode.DIRECT -> true
                 TunnelMode.SSH -> SshTunnel.isRunning.value
                 TunnelMode.PROXY -> net.proxyHost.isNotBlank() && net.proxyPort > 0
+                TunnelMode.EXTERNAL_VPN -> false
             }
             if (routeReady && !state.batterySaver) {
                 BrowserActivity.preloadAccount(context, vault, account.id, svc.url)
@@ -372,7 +373,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(when { BuildConfig.IS_TUNNEL_ONLY -> "Musepisu45"; BuildConfig.IS_SECOND -> "Musepisu 2"; else -> "Musepisu" }, color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
-                    Text(if (BuildConfig.IS_TUNNEL_ONLY) "Locked outside Indonesia • SSH/Proxy only" else "Semua akun Muse • Satu Aplikasi", color = Color(0xFF3E6FD9), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text(if (BuildConfig.IS_TUNNEL_ONLY) "Locked outside Indonesia • SSH/Proxy/VPN" else "Semua akun Muse • Satu Aplikasi", color = Color(0xFF3E6FD9), fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     Text("v${BuildConfig.VERSION_NAME} • ${appState.accounts.size} slot akun tersimpan", color = TextSecondary, fontSize = 11.sp)
                 }
             }
@@ -388,7 +389,10 @@ fun OnepisuDashboard(vault: CookieVault) {
                     .background(CardWhite)
                     .border(
                         1.dp,
-                        if (netSettings.mode != TunnelMode.DIRECT && (netSettings.mode == TunnelMode.PROXY || sshRunning)) Color(0xFF1F9D6B) else BorderSoft,
+                        if (netSettings.mode == TunnelMode.EXTERNAL_VPN ||
+                            (netSettings.mode != TunnelMode.DIRECT &&
+                                (netSettings.mode == TunnelMode.PROXY || sshRunning))
+                        ) Color(0xFF1F9D6B) else BorderSoft,
                         RoundedCornerShape(12.dp)
                     )
                     .clickable { showNetworkDialog = true }
@@ -398,12 +402,13 @@ fun OnepisuDashboard(vault: CookieVault) {
                     TunnelMode.DIRECT -> "Direct"
                     TunnelMode.SSH -> if (sshRunning) "SSH ON" else "SSH OFF"
                     TunnelMode.PROXY -> "Proxy"
+                    TunnelMode.EXTERNAL_VPN -> "VPN Luar"
                 }
                 val ipLine = when {
                     ipStatus.loading -> "Mengecek IP & negara..."
                     ipStatus.error != null -> "${ipStatus.error} ($modeTag)"
                     ipStatus.ip.isNotBlank() -> "${ipStatus.flag} ${ipStatus.country} • ${ipStatus.ip} ($modeTag)"
-                    else -> "Tap untuk atur SSH / Proxy ($modeTag)"
+                    else -> if (BuildConfig.IS_TUNNEL_ONLY) "Tap to set SSH / Proxy / External VPN ($modeTag)" else "Tap untuk atur SSH / Proxy ($modeTag)"
                 }
                 Text(
                     text = ipLine,

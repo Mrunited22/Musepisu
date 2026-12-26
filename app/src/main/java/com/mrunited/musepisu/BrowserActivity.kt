@@ -250,7 +250,7 @@ class BrowserActivity : ComponentActivity() {
          */
         fun preloadAccount(context: Context, vault: CookieVault, slotId: String, url: String) {
             if (BuildConfig.IS_TUNNEL_ONLY &&
-                !TunnelGate.isVerifiedFor(NetworkTunnel.load(context))) return
+                !TunnelGate.isVerifiedFor(context, NetworkTunnel.load(context))) return
             if (batterySaver || slotId.isBlank() || poolContains(slotId) || preloadSlotId == slotId) return
             val ctx = context.applicationContext
             appCtx = ctx
@@ -539,7 +539,7 @@ class BrowserActivity : ComponentActivity() {
                         gateChecking = false
                         gateMessage = TunnelGate.statusText.value
                         if (result.error == null &&
-                            TunnelGate.isVerifiedFor(NetworkTunnel.load(this@BrowserActivity))
+                            TunnelGate.isVerifiedFor(this@BrowserActivity, NetworkTunnel.load(this@BrowserActivity))
                         ) {
                             gateOpen = true
                             mainWebView?.let { installExitSpoof(it) }
@@ -578,9 +578,11 @@ class BrowserActivity : ComponentActivity() {
                         val routeAlive = when (settings.mode) {
                             TunnelMode.SSH -> SshTunnel.isRunning.value && SshTunnel.localSocksPort > 0
                             TunnelMode.PROXY -> settings.proxyHost.isNotBlank() && settings.proxyPort in 1..65535
+                            TunnelMode.EXTERNAL_VPN ->
+                                NetworkTunnel.hasExternalVpn(this@BrowserActivity)
                             TunnelMode.DIRECT -> false
                         }
-                        if (gateOpen && (!routeAlive || !TunnelGate.isVerifiedFor(settings))) {
+                        if (gateOpen && (!routeAlive || !TunnelGate.isVerifiedFor(this@BrowserActivity, settings))) {
                             lockPages("Tunnel disconnected or changed. Page locked; reconnecting...")
                             verifyAndUnlock()
                         } else if (gateOpen && ticks % 20 == 0 && !gateChecking) {
@@ -590,7 +592,7 @@ class BrowserActivity : ComponentActivity() {
                             val result = TunnelGate.verify(this@BrowserActivity)
                             gateChecking = false
                             if (result.error != null ||
-                                !TunnelGate.isVerifiedFor(NetworkTunnel.load(this@BrowserActivity))
+                                !TunnelGate.isVerifiedFor(this@BrowserActivity, NetworkTunnel.load(this@BrowserActivity))
                             ) {
                                 lockPages("Tunnel verification failed. Page remains locked.")
                                 verifyAndUnlock()
@@ -840,7 +842,7 @@ class BrowserActivity : ComponentActivity() {
                                     fontSize = 13.sp
                                 )
                                 Text(
-                                    "Pages are not loaded through an Indonesian IP. The same SSH/proxy is retried automatically, then exit country and timezone are checked again.",
+                                    "Pages are not loaded through an Indonesian IP. The same SSH/proxy/external VPN route is retried automatically, then exit country and timezone are checked again.",
                                     color = TextSecondary,
                                     fontSize = 12.sp
                                 )
@@ -1017,7 +1019,7 @@ class BrowserActivity : ComponentActivity() {
 
         webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             if (BuildConfig.IS_TUNNEL_ONLY &&
-                !TunnelGate.isVerifiedFor(NetworkTunnel.load(this@BrowserActivity))
+                !TunnelGate.isVerifiedFor(this@BrowserActivity, NetworkTunnel.load(this@BrowserActivity))
             ) {
                 Toast.makeText(this@BrowserActivity, "Download diblokir: tunnel belum terverifikasi", Toast.LENGTH_LONG).show()
                 return@setDownloadListener
@@ -1085,7 +1087,7 @@ class BrowserActivity : ComponentActivity() {
                 val url = request?.url?.toString() ?: return null
                 if (BuildConfig.IS_TUNNEL_ONLY &&
                     (url.startsWith("http://") || url.startsWith("https://")) &&
-                    !TunnelGate.isVerifiedFor(NetworkTunnel.load(this@BrowserActivity))
+                    !TunnelGate.isVerifiedFor(this@BrowserActivity, NetworkTunnel.load(this@BrowserActivity))
                 ) {
                     return WebResourceResponse(
                         "text/plain",

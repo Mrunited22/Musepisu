@@ -28,24 +28,35 @@ dengan Onepisu di HP yang sama. Data akun dan pengaturan SSH terpisah.
 Build APK lewat GitHub Actions (workflow "Build Musepisu APK",
 artifact `Musepisu-release-apk`, `Musepisu2-release-apk`, dan `Musepisu45-release-apk`).
 
-## Musepisu45 (v1.4.6)
+## Musepisu45 (v1.4.7)
 
 Flavor ketiga `empatlima`, paket `com.mrunited.musepisu45`, nama
 **Musepisu45**, badge icon 45, data terpisah dan bisa dipasang
 berdampingan dengan Musepisu/Musepisu 2.
 
-- Khusus SSH atau proxy manual; tidak ada mode direct.
+- Khusus SSH, proxy manual, atau VPN eksternal; tidak ada mode direct.
+- Mode VPN eksternal memakai aplikasi VPN lain (WireGuard/OpenVPN/dll):
+  akun hanya terbuka bila Android melaporkan transport VPN aktif dan
+  cek IP lewat rute sistem/VPN membuktikan negara + timezone
+  non-Indonesia. Tanpa VPN tidak ada cek IP direct dan WebView
+  dipasangi proxy mati. VPN putus/berubah mengunci halaman dan
+  memasang proxy mati lagi sampai verifikasi ulang lolos. Untuk kill
+  switch terkuat aktifkan Always-on VPN + Block connections without
+  VPN di pengaturan Android, dan pastikan split tunneling memasukkan
+  Musepisu45 ke dalam VPN.
 - Halaman Muse/Split hanya dimuat sesudah ProxyController override
   terpasang tanpa fallback direct dan cek IP lewat tunnel/proxy
   membuktikan negara exit bukan Indonesia.
-- SSH/proxy putus, ganti WiFi/data, atau aplikasi kembali aktif:
+- SSH/proxy/VPN eksternal putus, ganti WiFi/data, atau aplikasi kembali aktif:
   halaman langsung dikunci/dikosongkan, pool dihentikan, request
   diblokir, override tetap menunjuk tunnel/proxy mati. Reconnect
   memakai pengaturan yang sama dan halaman hanya dibuka lagi
   sesudah verifikasi negara non-Indonesia berhasil.
 - Backup tetap format `musepisu-sync-encrypted` yang sama dengan
   Musepisu, Musepisu 2, Onepisu, dan Desktop. Backup lama mode
-  DIRECT diarahkan ke SSH/proxy tanpa membuang pengaturan.
+  DIRECT diarahkan ke SSH/proxy tanpa membuang pengaturan; mode
+  VPN eksternal dipertahankan di Musepisu45 dan dinormalkan ke
+  direct di Musepisu 1/2 tanpa membuang field SSH/proxy.
 - Musepisu dan Musepisu 2 tetap mode bebas/manual seperti v1.4.5;
   gerbang hanya aktif di Musepisu45.
 
