@@ -21,7 +21,6 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.*
 import android.view.Gravity
-import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -704,6 +703,218 @@ class BrowserActivity : ComponentActivity() {
                 fun loadAccountPage(reloadOnly: Boolean = false) {
                     val wv = mainWebView ?: return
                     if (BuildConfig.IS_TUNNEL_ONLY && !gateOpen) {
+                        // Bekukan di tempat: jangan kosongkan halaman,
+                        // overlay reconnect menutupinya sampai terverifikasi.
+                        try { wv.stopLoading() } catch (_: Exception) {}
+                        return
+                    }
+                    val pooledUrl = wv.url ?: ""
+                    // Halaman pool yang berhenti di layar login jangan
+                    // ditampilkan lagi: cookie sesi baru saja di-inject
+                    // ulang, muat dari alamat layanan supaya langsung masuk.
+                    val pooledOnLoginPage = isLoginUrl(pooledUrl)
+                    val pooledPageReady = resumedFromPool && !reloadOnly && !pooledOnLoginPage &&
+                        pooledUrl.isNotBlank() && pooledUrl != "about:blank"
+                    if (reloadOnly) wv.reload()
+                    else if (!pooledPageReady) wv.loadUrl(baseUrl)
+                }
+
+                var tabAccounts by remember { mutableStateOf(loadTabAccounts()) }
+                var switchingTab by remember { mutableStateOf(false) }
+
+                // Pindah akun lewat tab: di tempat yang sama, tanpa
+                // keluar dashboard. Cookie akun lama di-snapshot dan
+                // cookie akun tujuan di-inject lewat jalur terkunci
+                // yang sama dengan buka akun dari dashboard
+                // (prepareWebViewForAccount, Mutex), jadi sesi tidak
+                // saling menimpa. Halaman lama dibekukan (onPause)
+                // selama cookie diganti, lalu diparkir ke pool;
+                // halaman tujuan diambil dari pool = tampil seketika
+                // tanpa loading ulang.
+                fun switchToAccount(target: AccountSlot) {
+                    if (BuildConfig.IS_TUNNEL_ONLY && !gateOpen) return
+                    if (target.id == slotId || switchingTab) return
+                    val svc = vault.loadState().services.find { it.id == target.serviceId } ?: return
+                    cancelPreload()
+                    switchingTab = true
+                    isSplit = false
+                    val oldId = slotId
+                    val oldOrigins = LinkedHashSet(visitedOrigins)
+                    val oldWv = mainWebView
+                    try { oldWv?.onPause() } catch (_: Exception) {}
+                    uiScope.launch {
+                        try {
+                            vault.prepareWebViewForAccount(target.id, oldOrigins)
+                            if (oldWv != null && oldId.isNotBlank()) poolPut(oldId, oldWv)
+                            mainWebView = null
+                            resumedFromPool = false
+                            sawLoginPage = false
+                            lastPageSnapshotAt = 0L
+                            visitedOrigins.clear()
+                            visitedOrigins.add(vault.normalizeOrigin(svc.url))
+                            visitedOrigins.addAll(target.visitedOrigins)
+                            baseUrl = svc.url
+                            slotName = target.label
+                            currentTitle = target.label
+                            progress = 0
+                            isDesktop = svc.url.contains("whatsapp.com")
+                            slotId = target.id
+                            tabAccounts = loadTabAccounts()
+                        } catch (_: Exception) {
+                            try { oldWv?.onResume() } catch (_: Exception) {}
+                        } finally {
+                            switchingTab = false
+                        }
+                    }
+                }
+
+                LaunchedEffect(isFullscreen) {
+                    currentFullscreen = isFullscreen
+                    applySystemBars(isFullscreen)
+                }
+
+                val rootMod = if (isFullscreen) {
+                    Modifier.fillMaxSize().background(PastelGradient).imePadding()
+                } else {
+                    Modifier.fillMaxSize().background(PastelGradient).statusBarsPadding().navigationBarsPadding().imePadding()
+                }
+
+                Box(modifier = rootMod) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        if (!isFullscreen) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(CardWhite)
+                                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                            ) {
+                                // Area sentuh besar (52dp) + ikon jelas:
+                                // panah kecil dulu susah ditekan.
+                                Box(
+                                    modifier = Modifier
+                                        .size(52.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(CardSoft)
+                                        .clickable { saveCookiesAndClose() },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Default.ArrowBack,
+                                        contentDescription = "Kembali ke dashboard",
+                                        tint = AccentBlue,
+                                        modifier = Modifier.size(30.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    val titleTop = if (sshRunning) "$slotName • SSH" else slotName
+                                    Text(titleTop, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(currentTitle, color = TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                ToolbarChip("Full", false) { isFullscreen = true }
+                                Spacer(Modifier.width(4.dp))
+                                ToolbarChip("Split", isSplit) { if (!BuildConfig.IS_TUNNEL_ONLY || gateOpen) { if (isSplit) snapshotCookiesSoon(force = true); isSplit = !isSplit } }
+                                Spacer(Modifier.width(4.dp))
+                                ToolbarChip("PC", isDesktop) {
+                                    if (BuildConfig.IS_TUNNEL_ONLY && !gateOpen) return@ToolbarChip
+                                    isDesktop = !isDesktop
+                                    mainWebView?.let { wv ->
+                                        wv.settings.userAgentString = if (isDesktop) DESKTOP_UA else MOBILE_UA
+                                        wv.settings.useWideViewPort = true
+                                        wv.settings.loadWithOverviewMode = isDesktop
+                                        wv.reload()
+                                    }
+                                    Toast.makeText(this@BrowserActivity, if (isDesktop) "Mode Desktop" else "Mode Mobile", Toast.LENGTH_SHORT).show()
+                                }
+                                IconButton(onClick = {
+                                    if (!BuildConfig.IS_TUNNEL_ONLY || gateOpen) mainWebView?.reload()
+                                }, modifier = Modifier.size(48.dp)) {
+                                    Icon(Icons.Default.Refresh, contentDescription = "Reload", tint = AccentBlue, modifier = Modifier.size(26.dp))
+                                }
+                                IconButton(onClick = {
+                                    if (!BuildConfig.IS_TUNNEL_ONLY || gateOpen) mainWebView?.loadUrl(baseUrl)
+                                }, modifier = Modifier.size(48.dp)) {
+                                    Icon(Icons.Default.Home, contentDescription = "Home", tint = TextSecondary, modifier = Modifier.size(26.dp))
+                                }
+                            }
+                        }
+
+                        if (progress in 1..99) {
+                            LinearProgressIndicator(
+                                progress = { progress / 100f },
+                                color = AccentBlue,
+                                trackColor = BorderSoft,
+                                modifier = Modifier.fillMaxWidth().height(2.dp)
+                            )
+                        }
+
+                        Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                          key(slotId) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    val pooled = poolTake(slotId)
+                                    val wv = when {
+                                        pooled != null -> {
+                                            resumedFromPool = true
+                                            (pooled.parent as? ViewGroup)?.removeView(pooled)
+                                            if (!BuildConfig.IS_TUNNEL_ONLY || gateOpen) pooled.onResume()
+                                            pooled
+                                        }
+                                        else -> (takeSpare() ?: WebView(ctx.applicationContext)).apply {
+                                            layoutParams = ViewGroup.LayoutParams(
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                ViewGroup.LayoutParams.MATCH_PARENT
+                                            )
+                                        }
+                                    }
+                                    // Timer pool tadi dijeda saat parkir:
+                                    // nyalakan lagi untuk halaman aktif.
+                                    try { wv.resumeTimers() } catch (_: Exception) {}
+                                    wv.also {
+                                        mainWebView = it
+                                        setupWebView(it, { progress = it }, { if (it.isNotBlank()) currentTitle = it })
+                                        loadAccountPage(reloadOnly = false)
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().weight(if (isSplit) 0.55f else 1f)
+                            )
+                          }
+
+                            if (isSplit) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth().background(CardSoft).padding(horizontal = 10.dp, vertical = 2.dp)
+                                ) {
+                                    Text("Split Google (Berbagi Sesi Cookie)", color = AccentBlue, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                    IconButton(onClick = { snapshotCookiesSoon(force = true); isSplit = false }, modifier = Modifier.size(26.dp)) {
+                                        Icon(Icons.Default.Close, contentDescription = "Tutup Split", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                                AndroidView(
+                                    factory = { ctx ->
+                                        WebView(ctx).apply {
+                                            layoutParams = ViewGroup.LayoutParams(
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                ViewGroup.LayoutParams.MATCH_PARENT
+                                            )
+                                        }.also { wv ->
+                                            splitWebView = wv
+                                            setupWebView(wv, {}, {})
+                                            if (!BuildConfig.IS_TUNNEL_ONLY || gateOpen) {
+                                                wv.loadUrl("https://www.google.com")
+                                            } else {
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth().weight(0.45f)
+                                )
+                            }
+                        }
+                    }
+
+
+                    if (BuildConfig.IS_TUNNEL_ONLY && !gateOpen) {
                         val lockedSec = if (gateLockedSinceMs > 0L) {
                             ((System.currentTimeMillis() - gateLockedSinceMs) / 1000L).toInt()
                         } else 0
@@ -1348,7 +1559,7 @@ class BrowserActivity : ComponentActivity() {
                         FrameLayout.LayoutParams.MATCH_PARENT
                     )
                 )
-                val closeButton = Button(this@BrowserActivity).apply {
+                val closeButton = android.widget.Button(this@BrowserActivity).apply {
                     text = "Tutup"
                     setOnClickListener { closePopup() }
                 }
@@ -1379,7 +1590,7 @@ class BrowserActivity : ComponentActivity() {
                     return false
                 }
                 transport.webView = popupWebView
-                resultMsg.sendToTarget()
+                resultMsg?.sendToTarget()
                 return true
             }
         }
@@ -1488,7 +1699,8 @@ class BrowserActivity : ComponentActivity() {
                 val payload = dataUrl.substringAfter(',', "")
                 val mime = header.substringBefore(';').trim()
                     .ifBlank { fallbackMime }
-                sink = DownloadSink.create(this@BrowserActivity, rawName, mime)
+                val createdSink = DownloadSink.create(this@BrowserActivity, rawName, mime)
+                sink = createdSink
                 if (header.contains("base64", ignoreCase = true)) {
                     // Decode per potongan sejajar 4 karakter supaya
                     // data URL besar tidak jadi satu ByteArray raksasa.
@@ -1497,7 +1709,7 @@ class BrowserActivity : ComponentActivity() {
                     val chunkSize = 256 * 1024
                     while (offset < clean.length) {
                         val end = minOf(offset + chunkSize, clean.length)
-                        sink.write(
+                        createdSink.write(
                             Base64.decode(
                                 clean.substring(offset, end),
                                 Base64.DEFAULT
@@ -1506,14 +1718,14 @@ class BrowserActivity : ComponentActivity() {
                         offset = end
                     }
                 } else {
-                    sink.write(
+                    createdSink.write(
                         java.net.URLDecoder.decode(
                             payload,
                             Charsets.UTF_8.name()
                         ).toByteArray(Charsets.UTF_8)
                     )
                 }
-                val savedName = sink.finish()
+                val savedName = createdSink.finish()
                 withContext(Dispatchers.Main) {
                     Toast.makeText(
                         this@BrowserActivity,
