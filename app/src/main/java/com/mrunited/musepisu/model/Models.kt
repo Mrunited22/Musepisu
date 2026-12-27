@@ -48,7 +48,16 @@ data class AppState(
     // darkModeSet membedakan backup lama (belum ada field tema,
     // tema HP sekarang dipertahankan) dari pilihan eksplisit user.
     val darkMode: Boolean = false,
-    val darkModeSet: Boolean = false
+    val darkModeSet: Boolean = false,
+    // v1.4.9 Musepisu55: saklar Kunci Luar Negeri + Papan Komando.
+    // Field aditif: backup lama tanpa field ini default OFF dan
+    // aplikasi lama mengabaikannya. lockSwitchSet membedakan
+    // pilihan eksplisit dari backup lama.
+    val lockSwitchOn: Boolean = false,
+    val lockSwitchSet: Boolean = false,
+    val commandRoles: Map<String, String> = emptyMap(),
+    val commandMainSlotId: String? = null,
+    val commandSelectedIds: List<String> = emptyList()
 )
 
 object DefaultCatalog {

@@ -179,7 +179,7 @@ object NativeDownloader {
             if (scheme != "http" && scheme != "https") {
                 throw IOException("Alamat unduhan tidak didukung")
             }
-            if (BuildConfig.IS_TUNNEL_ONLY && scheme != "https") {
+            if (TunnelLock.isLocked() && scheme != "https") {
                 throw IOException("Unduhan HTTP diblokir di Musepisu45")
             }
             val conn = (url.openConnection(route.proxy) as HttpURLConnection).apply {
@@ -223,7 +223,7 @@ object NativeDownloader {
                         ?: throw IOException("Server mengalihkan tanpa alamat tujuan")
                     if (++redirects > 10) throw IOException("Terlalu banyak pengalihan")
                     val next = URL(url, location)
-                    if (BuildConfig.IS_TUNNEL_ONLY &&
+                    if (TunnelLock.isLocked() &&
                         url.protocol.equals("https", true) &&
                         !next.protocol.equals("https", true)
                     ) {

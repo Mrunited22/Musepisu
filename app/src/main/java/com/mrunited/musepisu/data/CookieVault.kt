@@ -292,7 +292,14 @@ class CookieVault(private val context: Context) {
             // Backup baru membawa pilihan tema eksplisit; backup lama
             // tanpa field tema tidak mengubah tema HP sekarang.
             darkMode = if (imported.darkModeSet) imported.darkMode else current.darkMode,
-            darkModeSet = current.darkModeSet || imported.darkModeSet
+            darkModeSet = current.darkModeSet || imported.darkModeSet,
+            // Saklar 55: pilihan eksplisit file menang; backup lama
+            // tanpa field tidak mengubah saklar HP sekarang.
+            lockSwitchOn = if (imported.lockSwitchSet) imported.lockSwitchOn else current.lockSwitchOn,
+            lockSwitchSet = current.lockSwitchSet || imported.lockSwitchSet,
+            commandRoles = current.commandRoles + imported.commandRoles,
+            commandMainSlotId = imported.commandMainSlotId ?: current.commandMainSlotId,
+            commandSelectedIds = imported.commandSelectedIds.ifEmpty { current.commandSelectedIds }
         ))
         saveState(next)
         return SyncImportResult(next, importedNet)
@@ -630,6 +637,11 @@ class CookieVault(private val context: Context) {
         root.put("batterySaver", state.batterySaver)
         root.put("darkMode", state.darkMode)
         root.put("darkModeSet", state.darkModeSet)
+        root.put("lockSwitchOn", state.lockSwitchOn)
+        root.put("lockSwitchSet", state.lockSwitchSet)
+        root.put("commandRoles", JSONObject(state.commandRoles))
+        root.put("commandMainSlotId", state.commandMainSlotId ?: JSONObject.NULL)
+        root.put("commandSelectedIds", JSONArray(state.commandSelectedIds))
         val svcArr = JSONArray()
         for (s in state.services) {
             svcArr.put(JSONObject().apply {
@@ -692,14 +704,28 @@ class CookieVault(private val context: Context) {
             }
             accounts.add(AccountSlot(o.getString("id"), o.getString("serviceId"), o.getString("label"), o.optBoolean("isFavorite", false), o.optBoolean("isTabPinned", false), cookies, origins))
         }
+        val roles = mutableMapOf<String, String>()
+        root.optJSONObject("commandRoles")?.let { obj ->
+            obj.keys().forEach { k -> roles[k] = obj.optString(k) }
+        }
+        val selected = mutableListOf<String>()
+        root.optJSONArray("commandSelectedIds")?.let { arr ->
+            for (i in 0 until arr.length()) selected.add(arr.optString(i))
+        }
         return AppState(
-            finalServices,
-            accounts,
-            activeId,
-            root.optBoolean("tabPinsSet", false),
-            root.optBoolean("batterySaver", false),
-            root.optBoolean("darkMode", false),
-            root.optBoolean("darkModeSet", root.has("darkMode"))
+            services = finalServices,
+            accounts = accounts,
+            activeAccountId = activeId,
+            tabPinsSet = root.optBoolean("tabPinsSet", false),
+            batterySaver = root.optBoolean("batterySaver", false),
+            darkMode = root.optBoolean("darkMode", false),
+            darkModeSet = root.optBoolean("darkModeSet", root.has("darkMode")),
+            lockSwitchOn = root.optBoolean("lockSwitchOn", false),
+            lockSwitchSet = root.optBoolean("lockSwitchSet", root.has("lockSwitchOn")),
+            commandRoles = roles,
+            commandMainSlotId = if (root.isNull("commandMainSlotId")) null
+                else root.optString("commandMainSlotId", "").ifBlank { null },
+            commandSelectedIds = selected.filter { it.isNotBlank() }
         )
     }
 }

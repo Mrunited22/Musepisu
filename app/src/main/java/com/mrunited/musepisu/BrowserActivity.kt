@@ -67,6 +67,7 @@ import com.mrunited.musepisu.data.NetworkTunnel
 import com.mrunited.musepisu.data.SshTunnel
 import com.mrunited.musepisu.data.TunnelGate
 import com.mrunited.musepisu.data.TunnelMode
+import com.mrunited.musepisu.data.TunnelLock
 import com.mrunited.musepisu.model.AccountSlot
 import com.mrunited.musepisu.ui.theme.*
 import kotlinx.coroutines.*
@@ -276,7 +277,7 @@ class BrowserActivity : ComponentActivity() {
          *   halaman penolakan wilayah tidak nyangkut di pool.
          */
         fun preloadAccount(context: Context, vault: CookieVault, slotId: String, url: String) {
-            if (BuildConfig.IS_TUNNEL_ONLY &&
+            if (TunnelLock.isLocked() &&
                 !TunnelGate.isVerifiedFor(context, NetworkTunnel.load(context))) return
             if (batterySaver || slotId.isBlank() || poolContains(slotId) || preloadSlotId == slotId) return
             val ctx = context.applicationContext
@@ -298,7 +299,7 @@ class BrowserActivity : ComponentActivity() {
                     preloadSlotId = slotId
                     val cm = CookieManager.getInstance()
                     cm.setAcceptCookie(true)
-                    cm.setAcceptThirdPartyCookies(wv, !BuildConfig.IS_TUNNEL_ONLY)
+                    cm.setAcceptThirdPartyCookies(wv, !TunnelLock.isLocked())
                     wv.settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
@@ -307,7 +308,7 @@ class BrowserActivity : ComponentActivity() {
                         loadsImagesAutomatically = true
                         blockNetworkImage = false
                         useWideViewPort = true
-                        mixedContentMode = if (BuildConfig.IS_TUNNEL_ONLY)
+                        mixedContentMode = if (TunnelLock.isLocked())
                             WebSettings.MIXED_CONTENT_NEVER_ALLOW
                         else WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                         allowFileAccess = false
@@ -388,7 +389,7 @@ class BrowserActivity : ComponentActivity() {
     private val exitScriptHandlers = java.util.WeakHashMap<WebView, ScriptHandler>()
 
     private fun installExitSpoof(webView: WebView) {
-        if (!BuildConfig.IS_TUNNEL_ONLY) return
+        if (!TunnelLock.isLocked()) return
         val js = TunnelGate.exitSpoofJs() ?: return
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             try {
@@ -476,7 +477,7 @@ class BrowserActivity : ComponentActivity() {
     }
 
     override fun attachBaseContext(newBase: Context) {
-        if (BuildConfig.IS_TUNNEL_ONLY) {
+        if (TunnelLock.isLocked(newBase)) {
             val config = android.content.res.Configuration(newBase.resources.configuration)
             config.setLocale(java.util.Locale.US)
             super.attachBaseContext(newBase.createConfigurationContext(config))
@@ -508,6 +509,8 @@ class BrowserActivity : ComponentActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
         vault = CookieVault(this)
+        TunnelLock.syncFromPrefs(this)
+        NetworkTunnel.load(this)
         AppTheme.init(this, vault.loadState().darkMode)
         slotId = intent.getStringExtra("slot_id") ?: ""
         slotName = intent.getStringExtra("slot_name") ?: "Musepisu Browser"
@@ -548,7 +551,7 @@ class BrowserActivity : ComponentActivity() {
                 var pillOffsetY by remember { mutableFloatStateOf(0f) }
                 val sshRunning by SshTunnel.isRunning
 
-                var gateOpen by remember { mutableStateOf(!BuildConfig.IS_TUNNEL_ONLY) }
+                var gateOpen by remember { mutableStateOf(!TunnelLock.isLocked()) }
                 var gateMessage by remember { mutableStateOf(TunnelGate.statusText.value) }
                 var gateChecking by remember { mutableStateOf(false) }
                 var gateLockedSinceMs by remember { mutableLongStateOf(0L) }
@@ -583,7 +586,7 @@ class BrowserActivity : ComponentActivity() {
                 }
 
                 fun lockPages(reason: String) {
-                    if (!BuildConfig.IS_TUNNEL_ONLY) return
+                    if (!TunnelLock.isLocked()) return
                     if (gateOpen || gateLockedSinceMs == 0L) {
                         gateLockedSinceMs = System.currentTimeMillis()
                     }
@@ -603,7 +606,7 @@ class BrowserActivity : ComponentActivity() {
                 }
 
                 fun verifyAndUnlock(manual: Boolean = false) {
-                    if (!BuildConfig.IS_TUNNEL_ONLY || gateChecking) return
+                    if (!TunnelLock.isLocked() || gateChecking) return
                     if (manual) {
                         gateAttempt = 0
                         gateNextRetryAtMs = 0L
@@ -658,12 +661,34 @@ class BrowserActivity : ComponentActivity() {
                 // negara exit. Putus = bekukan seketika di tempat,
                 // reconnect + verifikasi, lalu resume halaman sama.
                 LaunchedEffect(resumeTick) {
-                    if (!BuildConfig.IS_TUNNEL_ONLY) return@LaunchedEffect
-                    if (!gateOpen) verifyAndUnlock()
+                    if (!TunnelLock.isLocked() && !BuildConfig.HAS_LOCK_SWITCH) return@LaunchedEffect
+                    if (TunnelLock.isLocked() && !gateOpen) verifyAndUnlock()
                     var ticks = 0
                     while (true) {
                         delay(500)
                         ticks++
+                        if (!TunnelLock.isLocked()) {
+                            // Saklar dimatikan saat halaman terbuka:
+                            // cairkan, mode normal direct.
+                            if (!gateOpen) {
+                                gateOpen = true
+                                gateRetryInSec = 0
+                                gateNextRetryAtMs = 0L
+                                gateLockedSinceMs = 0L
+                                resumeFrozenPage(mainWebView, baseUrl)
+                                if (isSplit) resumeFrozenPage(splitWebView, "https://www.google.com")
+                                popupWebViews.forEach { popup ->
+                                    resumeFrozenPage(popup, popup.url?.takeIf { it.startsWith("https://") } ?: "")
+                                }
+                            }
+                            continue
+                        }
+                        if (!gateOpen && !gateChecking && gateNextRetryAtMs == 0L) {
+                            // Saklar baru dinyalakan saat halaman terbuka.
+                            lockPages("Kunci Luar Negeri menyala, memverifikasi...")
+                            verifyAndUnlock()
+                            continue
+                        }
                         val settings = NetworkTunnel.load(this@BrowserActivity)
                         val routeAlive = when (settings.mode) {
                             TunnelMode.SSH -> SshTunnel.isRunning.value && SshTunnel.localSocksPort > 0
@@ -702,7 +727,7 @@ class BrowserActivity : ComponentActivity() {
 
                 fun loadAccountPage(reloadOnly: Boolean = false) {
                     val wv = mainWebView ?: return
-                    if (BuildConfig.IS_TUNNEL_ONLY && !gateOpen) {
+                    if (TunnelLock.isLocked() && !gateOpen) {
                         // Bekukan di tempat: jangan kosongkan halaman,
                         // overlay reconnect menutupinya sampai terverifikasi.
                         try { wv.stopLoading() } catch (_: Exception) {}
@@ -732,7 +757,7 @@ class BrowserActivity : ComponentActivity() {
                 // halaman tujuan diambil dari pool = tampil seketika
                 // tanpa loading ulang.
                 fun switchToAccount(target: AccountSlot) {
-                    if (BuildConfig.IS_TUNNEL_ONLY && !gateOpen) return
+                    if (TunnelLock.isLocked() && !gateOpen) return
                     if (target.id == slotId || switchingTab) return
                     val svc = vault.loadState().services.find { it.id == target.serviceId } ?: return
                     cancelPreload()
@@ -814,10 +839,10 @@ class BrowserActivity : ComponentActivity() {
                                 }
                                 ToolbarChip("Full", false) { isFullscreen = true }
                                 Spacer(Modifier.width(4.dp))
-                                ToolbarChip("Split", isSplit) { if (!BuildConfig.IS_TUNNEL_ONLY || gateOpen) { if (isSplit) snapshotCookiesSoon(force = true); isSplit = !isSplit } }
+                                ToolbarChip("Split", isSplit) { if (!TunnelLock.isLocked() || gateOpen) { if (isSplit) snapshotCookiesSoon(force = true); isSplit = !isSplit } }
                                 Spacer(Modifier.width(4.dp))
                                 ToolbarChip("PC", isDesktop) {
-                                    if (BuildConfig.IS_TUNNEL_ONLY && !gateOpen) return@ToolbarChip
+                                    if (TunnelLock.isLocked() && !gateOpen) return@ToolbarChip
                                     isDesktop = !isDesktop
                                     mainWebView?.let { wv ->
                                         wv.settings.userAgentString = if (isDesktop) DESKTOP_UA else MOBILE_UA
@@ -828,12 +853,12 @@ class BrowserActivity : ComponentActivity() {
                                     Toast.makeText(this@BrowserActivity, if (isDesktop) "Mode Desktop" else "Mode Mobile", Toast.LENGTH_SHORT).show()
                                 }
                                 IconButton(onClick = {
-                                    if (!BuildConfig.IS_TUNNEL_ONLY || gateOpen) mainWebView?.reload()
+                                    if (!TunnelLock.isLocked() || gateOpen) mainWebView?.reload()
                                 }, modifier = Modifier.size(48.dp)) {
                                     Icon(Icons.Default.Refresh, contentDescription = "Reload", tint = AccentBlue, modifier = Modifier.size(26.dp))
                                 }
                                 IconButton(onClick = {
-                                    if (!BuildConfig.IS_TUNNEL_ONLY || gateOpen) mainWebView?.loadUrl(baseUrl)
+                                    if (!TunnelLock.isLocked() || gateOpen) mainWebView?.loadUrl(baseUrl)
                                 }, modifier = Modifier.size(48.dp)) {
                                     Icon(Icons.Default.Home, contentDescription = "Home", tint = TextSecondary, modifier = Modifier.size(26.dp))
                                 }
@@ -858,7 +883,7 @@ class BrowserActivity : ComponentActivity() {
                                         pooled != null -> {
                                             resumedFromPool = true
                                             (pooled.parent as? ViewGroup)?.removeView(pooled)
-                                            if (!BuildConfig.IS_TUNNEL_ONLY || gateOpen) pooled.onResume()
+                                            if (!TunnelLock.isLocked() || gateOpen) pooled.onResume()
                                             pooled
                                         }
                                         else -> (takeSpare() ?: WebView(ctx.applicationContext)).apply {
@@ -901,7 +926,7 @@ class BrowserActivity : ComponentActivity() {
                                         }.also { wv ->
                                             splitWebView = wv
                                             setupWebView(wv, {}, {})
-                                            if (!BuildConfig.IS_TUNNEL_ONLY || gateOpen) {
+                                            if (!TunnelLock.isLocked() || gateOpen) {
                                                 wv.loadUrl("https://www.google.com")
                                             } else {
                                             }
@@ -914,7 +939,7 @@ class BrowserActivity : ComponentActivity() {
                     }
 
 
-                    if (BuildConfig.IS_TUNNEL_ONLY && !gateOpen) {
+                    if (TunnelLock.isLocked() && !gateOpen) {
                         val lockedSec = if (gateLockedSinceMs > 0L) {
                             ((System.currentTimeMillis() - gateLockedSinceMs) / 1000L).toInt()
                         } else 0
@@ -1099,7 +1124,7 @@ class BrowserActivity : ComponentActivity() {
         cm.setAcceptCookie(true)
         // Musepisu 1/2 cookie pihak ketiga menyala. Musepisu45 mati
         // sebagai bagian lockdown tunnel.
-        cm.setAcceptThirdPartyCookies(webView, !BuildConfig.IS_TUNNEL_ONLY)
+        cm.setAcceptThirdPartyCookies(webView, !TunnelLock.isLocked())
         // WebView pool sudah pernah dikonfigurasi (jembatan unduh +
         // pemati WebRTC sudah terpasang); WebView preload belum.
         val alreadyConfigured = webView.tag == "musepisu_configured"
@@ -1114,7 +1139,7 @@ class BrowserActivity : ComponentActivity() {
 
         webView.settings.apply {
             javaScriptEnabled = true
-            setGeolocationEnabled(!BuildConfig.IS_TUNNEL_ONLY)
+            setGeolocationEnabled(!TunnelLock.isLocked())
             domStorageEnabled = true
             databaseEnabled = true
             allowFileAccess = false
@@ -1132,7 +1157,7 @@ class BrowserActivity : ComponentActivity() {
             }
             useWideViewPort = true
             loadWithOverviewMode = false
-            mediaPlaybackRequiresUserGesture = BuildConfig.IS_TUNNEL_ONLY
+            mediaPlaybackRequiresUserGesture = TunnelLock.isLocked()
             setSupportZoom(true)
             builtInZoomControls = true
             displayZoomControls = false
@@ -1141,7 +1166,7 @@ class BrowserActivity : ComponentActivity() {
             // Script tidak boleh membuka jendela sendiri.
             setSupportMultipleWindows(true)
             javaScriptCanOpenWindowsAutomatically = false
-            mixedContentMode = if (BuildConfig.IS_TUNNEL_ONLY)
+            mixedContentMode = if (TunnelLock.isLocked())
                 WebSettings.MIXED_CONTENT_NEVER_ALLOW
             else WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             userAgentString = if (baseUrl.contains("whatsapp.com")) DESKTOP_UA else MOBILE_UA
@@ -1161,7 +1186,7 @@ class BrowserActivity : ComponentActivity() {
         }
 
         webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-            if (BuildConfig.IS_TUNNEL_ONLY &&
+            if (TunnelLock.isLocked() &&
                 !TunnelGate.isVerifiedFor(this@BrowserActivity, NetworkTunnel.load(this@BrowserActivity))
             ) {
                 Toast.makeText(
@@ -1329,7 +1354,7 @@ class BrowserActivity : ComponentActivity() {
                 request: WebResourceRequest?
             ): WebResourceResponse? {
                 val url = request?.url?.toString() ?: return null
-                if (BuildConfig.IS_TUNNEL_ONLY &&
+                if (TunnelLock.isLocked() &&
                     (url.startsWith("http://") || url.startsWith("https://")) &&
                     !TunnelGate.isVerifiedFor(this@BrowserActivity, NetworkTunnel.load(this@BrowserActivity))
                 ) {
@@ -1352,7 +1377,7 @@ class BrowserActivity : ComponentActivity() {
                     return false
                 }
                 if (url.startsWith("http://")) {
-                    if (BuildConfig.IS_TUNNEL_ONLY) return true
+                    if (TunnelLock.isLocked()) return true
                     // Naikkan ke https, jangan muat cleartext.
                     view?.loadUrl("https://" + url.removePrefix("http://"))
                     return true
@@ -1360,7 +1385,7 @@ class BrowserActivity : ComponentActivity() {
                 if (url.startsWith("about:") || url.startsWith("blob:") || url.startsWith("data:")) {
                     return false
                 }
-                if (BuildConfig.IS_TUNNEL_ONLY) return true
+                if (TunnelLock.isLocked()) return true
                 // Skema eksternal (tel:, mailto:, intent:, dll): buka
                 // aplikasi tujuan seperti browser biasa.
                 return try {
@@ -1390,7 +1415,7 @@ class BrowserActivity : ComponentActivity() {
                 if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                     view?.evaluateJavascript(WEBRTC_OFF_JS, null)
                 }
-                if (BuildConfig.IS_TUNNEL_ONLY && view != null) installExitSpoof(view)
+                if (TunnelLock.isLocked() && view != null) installExitSpoof(view)
             }
 
             override fun onReceivedError(
@@ -1455,7 +1480,7 @@ class BrowserActivity : ComponentActivity() {
                 filePathCallback: ValueCallback<Array<Uri>>?,
                 fileChooserParams: FileChooserParams?
             ): Boolean {
-                if (BuildConfig.IS_TUNNEL_ONLY &&
+                if (TunnelLock.isLocked() &&
                     !TunnelGate.isVerifiedFor(
                         this@BrowserActivity,
                         NetworkTunnel.load(this@BrowserActivity)
@@ -1526,7 +1551,7 @@ class BrowserActivity : ComponentActivity() {
                 // download, dan upload yang sama; tidak pernah
                 // dilempar ke browser/aplikasi luar.
                 if (!isUserGesture) return false
-                if (BuildConfig.IS_TUNNEL_ONLY &&
+                if (TunnelLock.isLocked() &&
                     !TunnelGate.isVerifiedFor(
                         this@BrowserActivity,
                         NetworkTunnel.load(this@BrowserActivity)
@@ -1803,7 +1828,7 @@ class BrowserActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (!BuildConfig.IS_TUNNEL_ONLY) return
+        if (!TunnelLock.isLocked()) return
         val awayMs = if (pausedAtMs > 0L) {
             System.currentTimeMillis() - pausedAtMs
         } else Long.MAX_VALUE
@@ -1844,7 +1869,7 @@ class BrowserActivity : ComponentActivity() {
         // selesai di Split langsung tersimpan; terkunci Mutex dan
         // penjaga akun aktif di CookieVault, tidak memblokir UI.
         snapshotCookiesSoon(force = true)
-        if (BuildConfig.IS_TUNNEL_ONLY) {
+        if (TunnelLock.isLocked()) {
             // Halaman tidak fetch di latar belakang. DOM/scroll/
             // sesi dipertahankan untuk resume yang nyaman.
             (listOf(mainWebView, splitWebView) + popupWebViews).forEach { wv ->

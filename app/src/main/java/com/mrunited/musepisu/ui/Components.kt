@@ -29,6 +29,7 @@ import com.mrunited.musepisu.data.SshTunnel
 import com.mrunited.musepisu.BuildConfig
 import com.mrunited.musepisu.data.NetworkTunnel
 import com.mrunited.musepisu.data.TunnelMode
+import com.mrunited.musepisu.data.TunnelLock
 import com.mrunited.musepisu.model.AccountSlot
 import com.mrunited.musepisu.model.ServiceDef
 import com.mrunited.musepisu.ui.theme.*
@@ -259,15 +260,15 @@ fun NetworkTunnelDialog(
         sshPort = sshPort.toIntOrNull() ?: 22,
         sshUser = sshUser.trim(),
         sshPass = sshPass,
-        strictLock = BuildConfig.IS_TUNNEL_ONLY,
-        blockIdForMuse = BuildConfig.IS_TUNNEL_ONLY,
-        allowThirdPartyCookies = !BuildConfig.IS_TUNNEL_ONLY
+        strictLock = TunnelLock.isLocked(),
+        blockIdForMuse = TunnelLock.isLocked(),
+        allowThirdPartyCookies = !TunnelLock.isLocked()
     ))
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = CardWhite,
-        title = { Text(if (BuildConfig.IS_TUNNEL_ONLY) "Musepisu45: SSH / Proxy / VPN Terkunci" else "Jaringan: SSH & Proxy", color = TextPrimary, fontWeight = FontWeight.Bold) },
+        title = { Text(when { BuildConfig.HAS_LOCK_SWITCH && TunnelLock.isLocked() -> "Musepisu55: Kunci ON — SSH / Proxy / VPN"; BuildConfig.HAS_LOCK_SWITCH -> "Musepisu55: Mode Normal — SSH & Proxy"; TunnelLock.isLocked() -> "Musepisu45: SSH / Proxy / VPN Terkunci"; else -> "Jaringan: SSH & Proxy" }, color = TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -298,7 +299,7 @@ fun NetworkTunnelDialog(
                 // Mode Selector
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     TunnelMode.entries.filter {
-                        if (BuildConfig.IS_TUNNEL_ONLY) it != TunnelMode.DIRECT
+                        if (TunnelLock.isLocked()) it != TunnelMode.DIRECT
                         else it != TunnelMode.EXTERNAL_VPN
                     }.forEach { m ->
                         val selected = mode == m
@@ -313,7 +314,7 @@ fun NetworkTunnelDialog(
                                 .padding(vertical = 8.dp)
                         ) {
                             Text(
-                                text = if (BuildConfig.IS_TUNNEL_ONLY) when (m) {
+                                text = if (TunnelLock.isLocked()) when (m) {
                                     TunnelMode.SSH -> "SSH"
                                     TunnelMode.PROXY -> "Proxy"
                                     TunnelMode.EXTERNAL_VPN -> "VPN Luar"
@@ -337,7 +338,7 @@ fun NetworkTunnelDialog(
                     )
                 } else if (mode == TunnelMode.SSH) {
                     Text(
-                        if (BuildConfig.IS_TUNNEL_ONLY)
+                        if (TunnelLock.isLocked())
                             "SSH required. Pages unlock only after exit country and timezone are verified non-Indonesia. Disconnect locks the page, reconnects the same server, verifies again, then unlocks."
                         else
                             "SSH opsional. Isi akun SSH (Port 22 / Dropbear 143) dari situs SSH gratis 3/7 hari. " +
@@ -417,7 +418,7 @@ fun NetworkTunnelDialog(
                         fontSize = 11.sp
                     )
                 } else {
-                    if (BuildConfig.IS_TUNNEL_ONLY) {
+                    if (TunnelLock.isLocked()) {
                         Text(
                             "Proxy required. Pages unlock only after exit country and timezone are verified non-Indonesia. A dead/changed proxy locks the page; never direct.",
                             color = TextSecondary,
@@ -483,12 +484,12 @@ fun AboutOnepisuDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = CardWhite,
-        title = { Text(when { BuildConfig.IS_TUNNEL_ONLY -> "Musepisu45 v${BuildConfig.VERSION_NAME}"; BuildConfig.IS_SECOND -> "Musepisu 2 v${BuildConfig.VERSION_NAME}"; else -> "Musepisu v${BuildConfig.VERSION_NAME}" }, color = TextPrimary, fontWeight = FontWeight.Bold) },
+        title = { Text(when { BuildConfig.HAS_COMMAND_BOARD -> "Musepisu55 v${BuildConfig.VERSION_NAME}"; TunnelLock.isLocked() -> "Musepisu45 v${BuildConfig.VERSION_NAME}"; BuildConfig.IS_SECOND -> "Musepisu 2 v${BuildConfig.VERSION_NAME}"; else -> "Musepisu v${BuildConfig.VERSION_NAME}" }, color = TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Text(
                 text = "Semua akun Muse dalam satu aplikasi, fokus Muse saja.\n\n" +
                     "• Multi-Akun Muse: 9 slot akun Muse siap pakai, klik + untuk menambah slot. Akun terakhir tetap hidup di latar belakang, jadi pindah akun terasa instan.\n\n" +
-                    if (BuildConfig.IS_TUNNEL_ONLY)
+                    if (TunnelLock.isLocked())
                         "• Locked Outside Indonesia: SSH, proxy, or external VPN only, never direct. Pages unlock after exit country/timezone verification. Disconnect/network change locks and blanks the page, then verifies again before unlocking. For external VPN, enable Android Always-on VPN + Block connections without VPN for the strongest kill switch. JS timezone/locale follow the verified exit on a best-effort basis.\n\n"
                     else
                         "• Mode Bebas + SSH Opsional: klik akun langsung membuka halaman, tanpa pemeriksaan IP dan tanpa blokir. SSH menyala = lewat tunnel, SSH mati/putus = direct (Muse bisa menolak wilayah IP Indonesia). Atur di menu Jaringan.\n\n" +

@@ -27,7 +27,7 @@ jadi Musepisu bisa diinstall berdampingan
 dengan Onepisu di HP yang sama. Data akun dan pengaturan SSH terpisah.
 
 Build APK lewat GitHub Actions (workflow "Build Musepisu APK",
-artifact `Musepisu-release-apk`, `Musepisu2-release-apk`, dan `Musepisu45-release-apk`).
+artifact `Musepisu-release-apk`, `Musepisu2-release-apk`, `Musepisu45-release-apk`, dan `Musepisu55-release-apk`; workflow empat APK siap tempel di `docs/workflow-empat-apk.yml`).
 
 ## Musepisu45 (v1.4.8)
 
@@ -92,3 +92,31 @@ tanggal, dan `navigator.language(s)` ke exit. Aplikasi memakai
 locale en-US. Batasnya: Android WebView tidak punya API resmi
 timezone per-WebView, jam/epoch sistem tidak berubah, dan sinyal
 font/canvas/WebGL/hardware tidak disamarkan sempurna.
+
+
+## Musepisu55 (v1.4.9)
+
+Flavor keempat `limlima`, paket `com.mrunited.musepisu55`, nama
+**Musepisu55**, badge icon 55, data terpisah, bisa dipasang
+berdampingan dengan Musepisu/Musepisu 2/Musepisu45. Backup format
+sama persis (`musepisu-sync-encrypted`) dengan semua versi Pisu;
+field baru (saklar kunci, peran slot, akun utama, pilihan komando)
+aditif dan diabaikan aplikasi lama. Backup lama default saklar OFF.
+
+- Saklar **Kunci Luar Negeri** (default OFF): ON = persis
+  Musepisu45, hanya SSH/proxy/VPN eksternal, tidak bisa direct sama
+  sekali, halaman dan perintah tidak jalan sebelum negara+timezone
+  non-Indonesia terverifikasi, disconnect membekukan halaman dan
+  verifikasi ulang (fail-closed). OFF = mode normal seperti
+  Musepisu 1/2, direct bebas semua akun, SSH/proxy manual opsional,
+  tanpa blocker.
+- **Papan Komando**: tulis perintah bebas (singkat juga bisa),
+  centang slot, beri peran per slot, tunjuk akun utama, kirim ke
+  akun terpilih. Antrean sekuensial satu akun sekali jalan karena
+  cookie WebView Android global per proses — bukan paralel. Hasil
+  per akun tampil sebagai kartu (lihat/salin/buka slot), Salin
+  Semua, Rangkum Semua lewat akun utama, riwayat tersimpan lokal.
+  Otomasi DOM best-effort generik; tampilan Muse berubah bisa
+  membuat kirim/ekstrak jawaban gagal dan dilaporkan per akun.
+- Upload/download file, Split, tab floating, hemat baterai, dan
+  mode gelap dipertahankan.

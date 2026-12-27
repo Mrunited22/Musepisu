@@ -11,8 +11,8 @@ android {
         applicationId = "com.mrunited.musepisu"
         minSdk = 24
         targetSdk = 34
-        versionCode = 14
-        versionName = "1.4.8"
+        versionCode = 15
+        versionName = "1.4.9"
     }
 
     flavorDimensions += "app"
@@ -23,6 +23,8 @@ android {
             resValue("string", "app_name", "Musepisu")
             buildConfigField("boolean", "IS_SECOND", "false")
             buildConfigField("boolean", "IS_TUNNEL_ONLY", "false")
+            buildConfigField("boolean", "HAS_COMMAND_BOARD", "false")
+            buildConfigField("boolean", "HAS_LOCK_SWITCH", "false")
         }
         create("empatlima") {
             dimension = "app"
@@ -30,6 +32,8 @@ android {
             resValue("string", "app_name", "Musepisu45")
             buildConfigField("boolean", "IS_SECOND", "false")
             buildConfigField("boolean", "IS_TUNNEL_ONLY", "true")
+            buildConfigField("boolean", "HAS_COMMAND_BOARD", "false")
+            buildConfigField("boolean", "HAS_LOCK_SWITCH", "false")
         }
         create("kedua") {
             dimension = "app"
@@ -37,6 +41,17 @@ android {
             resValue("string", "app_name", "Musepisu 2")
             buildConfigField("boolean", "IS_SECOND", "true")
             buildConfigField("boolean", "IS_TUNNEL_ONLY", "false")
+            buildConfigField("boolean", "HAS_COMMAND_BOARD", "false")
+            buildConfigField("boolean", "HAS_LOCK_SWITCH", "false")
+        }
+        create("limlima") {
+            dimension = "app"
+            applicationId = "com.mrunited.musepisu55"
+            resValue("string", "app_name", "Musepisu55")
+            buildConfigField("boolean", "IS_SECOND", "false")
+            buildConfigField("boolean", "IS_TUNNEL_ONLY", "false")
+            buildConfigField("boolean", "HAS_COMMAND_BOARD", "true")
+            buildConfigField("boolean", "HAS_LOCK_SWITCH", "true")
         }
     }
 

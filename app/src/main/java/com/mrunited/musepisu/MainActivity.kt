@@ -66,7 +66,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun attachBaseContext(newBase: android.content.Context) {
-        if (BuildConfig.IS_TUNNEL_ONLY) {
+        if (TunnelLock.isLocked(newBase)) {
             val config = android.content.res.Configuration(newBase.resources.configuration)
             config.setLocale(java.util.Locale.US)
             super.attachBaseContext(newBase.createConfigurationContext(config))
@@ -78,7 +78,15 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val vault = CookieVault(this)
-        AppTheme.init(this, vault.loadState().darkMode)
+        TunnelLock.syncFromPrefs(this)
+        val initialState = vault.loadState()
+        if (BuildConfig.HAS_LOCK_SWITCH && initialState.lockSwitchSet &&
+            initialState.lockSwitchOn != TunnelLock.switchOn()
+        ) {
+            TunnelLock.setSwitch(this, initialState.lockSwitchOn)
+        }
+        NetworkTunnel.load(this)
+        AppTheme.init(this, initialState.darkMode)
         setContent {
             OnepisuTheme {
                 OnepisuDashboard(vault = vault)
@@ -119,6 +127,8 @@ fun OnepisuDashboard(vault: CookieVault) {
     }
 
     var showMenuDialog by remember { mutableStateOf(false) }
+    var showCommandBoard by remember { mutableStateOf(false) }
+    val lockSwitchOn by TunnelLock.switchState
     var showNetworkDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
     var showAddServiceDialog by remember { mutableStateOf(false) }
@@ -139,7 +149,7 @@ fun OnepisuDashboard(vault: CookieVault) {
     fun refreshIp() {
         ipStatus = ipStatus.copy(loading = true, error = null)
         scope.launch {
-            ipStatus = if (BuildConfig.IS_TUNNEL_ONLY) {
+            ipStatus = if (TunnelLock.isLocked()) {
                 TunnelGate.verify(context)
             } else {
                 NetworkTunnel.fetchCurrentIp(context)
@@ -172,7 +182,7 @@ fun OnepisuDashboard(vault: CookieVault) {
             val account = state.accounts.find { it.id == activeId } ?: return@launch
             val svc = state.services.find { it.id == account.serviceId } ?: return@launch
             val net = NetworkTunnel.load(context)
-            val routeReady = if (BuildConfig.IS_TUNNEL_ONLY) {
+            val routeReady = if (TunnelLock.isLocked()) {
                 TunnelGate.isVerifiedFor(context, net)
             } else when (net.mode) {
                 TunnelMode.DIRECT -> true
@@ -188,6 +198,9 @@ fun OnepisuDashboard(vault: CookieVault) {
 
     fun applyImportResult(result: SyncImportResult, wasEncrypted: Boolean, usedFileGoogleSession: Boolean = false) {
         appState = result.state
+        if (BuildConfig.HAS_LOCK_SWITCH && result.state.lockSwitchSet) {
+            TunnelLock.setSwitch(context, result.state.lockSwitchOn)
+        }
         AppTheme.init(context, result.state.darkMode)
         BrowserActivity.setBatterySaver(result.state.batterySaver)
         // Cookie/pengaturan berubah hasil import: halaman pool lama
@@ -311,7 +324,7 @@ fun OnepisuDashboard(vault: CookieVault) {
             // menyalakannya manual (tunnel sedang jalan); SSH mati =
             // direct, tidak ada auto-connect yang mengganggu performa.
             // Proxy manual yang dipilih user dipasang tanpa menunggu.
-            if (BuildConfig.IS_TUNNEL_ONLY || netSettings.mode == TunnelMode.PROXY) {
+            if (TunnelLock.isLocked() || BuildConfig.HAS_LOCK_SWITCH || netSettings.mode == TunnelMode.PROXY) {
                 // Musepisu45: pasang tunnel/proxy mati dulu. Browser
                 // tetap terkunci sampai negara exit terverifikasi.
                 NetworkTunnel.applyProxyOverride(context)
@@ -345,6 +358,23 @@ fun OnepisuDashboard(vault: CookieVault) {
         expandedServices[service.id] = true
     }
 
+    if (showCommandBoard && BuildConfig.HAS_COMMAND_BOARD) {
+        CommandBoardScreen(
+            vault = vault,
+            appState = appState,
+            onStateChange = { updateAndSave(it) },
+            onOpenAccount = { account ->
+                showCommandBoard = false
+                openAccount(account)
+            },
+            onClose = {
+                showCommandBoard = false
+                appState = vault.loadState()
+            }
+        )
+        return
+    }
+
     Surface(modifier = Modifier.fillMaxSize().background(PastelGradient), color = Color.Transparent) {
         Column(
             modifier = Modifier
@@ -375,8 +405,8 @@ fun OnepisuDashboard(vault: CookieVault) {
                 }
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(when { BuildConfig.IS_TUNNEL_ONLY -> "Musepisu45"; BuildConfig.IS_SECOND -> "Musepisu 2"; else -> "Musepisu" }, color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
-                    Text(if (BuildConfig.IS_TUNNEL_ONLY) "Locked outside Indonesia • SSH/Proxy/VPN" else "Semua akun Muse • Satu Aplikasi", color = AccentBlue, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text(when { BuildConfig.HAS_COMMAND_BOARD -> "Musepisu55"; TunnelLock.isLocked() -> "Musepisu45"; BuildConfig.IS_SECOND -> "Musepisu 2"; else -> "Musepisu" }, color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(when { BuildConfig.HAS_COMMAND_BOARD && lockSwitchOn -> "Kunci Luar Negeri ON • Papan Komando"; BuildConfig.HAS_COMMAND_BOARD -> "Papan Komando • Mode Normal"; TunnelLock.isLocked() -> "Locked outside Indonesia • SSH/Proxy/VPN"; else -> "Semua akun Muse • Satu Aplikasi" }, color = AccentBlue, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     Text("v${BuildConfig.VERSION_NAME} • ${appState.accounts.size} slot akun tersimpan", color = TextSecondary, fontSize = 11.sp)
                 }
             }
@@ -411,7 +441,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                     ipStatus.loading -> "Mengecek IP & negara..."
                     ipStatus.error != null -> "${ipStatus.error} ($modeTag)"
                     ipStatus.ip.isNotBlank() -> "${ipStatus.flag} ${ipStatus.country} • ${ipStatus.ip} ($modeTag)"
-                    else -> if (BuildConfig.IS_TUNNEL_ONLY) "Tap to set SSH / Proxy / External VPN ($modeTag)" else "Tap untuk atur SSH / Proxy ($modeTag)"
+                    else -> if (TunnelLock.isLocked()) "Tap to set SSH / Proxy / External VPN ($modeTag)" else "Tap untuk atur SSH / Proxy ($modeTag)"
                 }
                 Text(
                     text = ipLine,
@@ -464,9 +494,9 @@ fun OnepisuDashboard(vault: CookieVault) {
                     )
                     Text(
                         text = when {
-                            BuildConfig.IS_TUNNEL_ONLY && TunnelGate.verified.value ->
+                            TunnelLock.isLocked() && TunnelGate.verified.value ->
                                 "Verified non-Indonesia exit: pages unlocked."
-                            BuildConfig.IS_TUNNEL_ONLY ->
+                            TunnelLock.isLocked() ->
                                 "Exit not verified: pages locked, never direct."
                             sshRunning -> "SSH menyala: halaman lewat tunnel."
                             else -> "SSH mati: halaman jalan direct."
@@ -542,6 +572,61 @@ fun OnepisuDashboard(vault: CookieVault) {
                         AppTheme.set(context, on)
                     }
                 )
+            }
+
+            if (BuildConfig.HAS_LOCK_SWITCH) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(CardWhite)
+                        .border(1.dp, if (lockSwitchOn) Color(0xFF1F9D6B) else BorderSoft, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Kunci Luar Negeri", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            if (lockSwitchOn) "ON: hanya SSH/proxy/VPN luar, tidak bisa direct sama sekali."
+                            else "OFF: mode normal, semua akun bisa akses direct.",
+                            color = TextSecondary, fontSize = 11.sp
+                        )
+                    }
+                    Switch(
+                        checked = lockSwitchOn,
+                        onCheckedChange = { on ->
+                            TunnelLock.setSwitch(context, on)
+                            updateAndSave(appState.copy(lockSwitchOn = on, lockSwitchSet = true))
+                            netSettings = NetworkTunnel.load(context)
+                            // Pengaturan WebView pool (cookie pihak
+                            // ketiga/mixed content) mengikuti saklar
+                            // saat dibuat: buang pool supaya tidak ada
+                            // halaman mode lama yang tampil.
+                            BrowserActivity.poolClear()
+                            scope.launch {
+                                NetworkTunnel.applyProxyOverride(context)
+                                if (on) refreshIp()
+                            }
+                            Toast.makeText(
+                                context,
+                                if (on) "Kunci Luar Negeri ON. Halaman terkunci sampai exit non-Indonesia terverifikasi."
+                                else "Kunci Luar Negeri OFF. Mode normal direct.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = { showCommandBoard = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Papan Komando", fontWeight = FontWeight.Bold)
+                }
             }
 
             Spacer(Modifier.height(10.dp))
@@ -1109,6 +1194,13 @@ fun OnepisuDashboard(vault: CookieVault) {
                         Icon(Icons.Default.Lock, contentDescription = null, tint = AccentBlue)
                         Spacer(Modifier.width(8.dp))
                         Text("Jaringan: SSH Gratis & Proxy", color = TextPrimary)
+                    }
+                    if (BuildConfig.HAS_COMMAND_BOARD) {
+                        TextButton(onClick = { showMenuDialog = false; showCommandBoard = true }) {
+                            Icon(Icons.Default.Send, contentDescription = null, tint = AccentBlue)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Papan Komando", color = TextPrimary)
+                        }
                     }
                     TextButton(onClick = { showMenuDialog = false; showAddServiceDialog = true }) {
                         Icon(Icons.Default.Add, contentDescription = null, tint = AccentBlue)
