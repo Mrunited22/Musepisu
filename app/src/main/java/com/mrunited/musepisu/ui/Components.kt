@@ -155,7 +155,7 @@ fun AccountCard(
             Icon(
                 imageVector = Icons.Default.Star,
                 contentDescription = "Favorit",
-                tint = if (account.isFavorite) AccentBlue else Color(0xFFC3CFE6),
+                tint = if (account.isFavorite) AccentBlue else BorderSoft,
                 modifier = Modifier.size(20.dp).clickable { onToggleFav() }
             )
         }

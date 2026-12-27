@@ -78,6 +78,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val vault = CookieVault(this)
+        AppTheme.init(this, vault.loadState().darkMode)
         setContent {
             OnepisuTheme {
                 OnepisuDashboard(vault = vault)
@@ -156,6 +157,7 @@ fun OnepisuDashboard(vault: CookieVault) {
         // watchdog, timer, inisialisasi tunnel/proxy, atau notifikasi.
         // SSH hanya hidup saat user menyalakannya manual di menu
         // Jaringan; selama mati semua jalur direct.
+        AppTheme.init(context, appState.darkMode)
         BrowserActivity.setBatterySaver(appState.batterySaver)
         if (!appState.batterySaver) BrowserActivity.prewarm(context)
         // Preload akun terakhir dipakai di latar belakang (setelah
@@ -186,6 +188,7 @@ fun OnepisuDashboard(vault: CookieVault) {
 
     fun applyImportResult(result: SyncImportResult, wasEncrypted: Boolean, usedFileGoogleSession: Boolean = false) {
         appState = result.state
+        AppTheme.init(context, result.state.darkMode)
         BrowserActivity.setBatterySaver(result.state.batterySaver)
         // Cookie/pengaturan berubah hasil import: halaman pool lama
         // jangan ditampilkan lagi.
@@ -373,7 +376,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(when { BuildConfig.IS_TUNNEL_ONLY -> "Musepisu45"; BuildConfig.IS_SECOND -> "Musepisu 2"; else -> "Musepisu" }, color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
-                    Text(if (BuildConfig.IS_TUNNEL_ONLY) "Locked outside Indonesia • SSH/Proxy/VPN" else "Semua akun Muse • Satu Aplikasi", color = Color(0xFF3E6FD9), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text(if (BuildConfig.IS_TUNNEL_ONLY) "Locked outside Indonesia • SSH/Proxy/VPN" else "Semua akun Muse • Satu Aplikasi", color = AccentBlue, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     Text("v${BuildConfig.VERSION_NAME} • ${appState.accounts.size} slot akun tersimpan", color = TextSecondary, fontSize = 11.sp)
                 }
             }
@@ -505,6 +508,38 @@ fun OnepisuDashboard(vault: CookieVault) {
                             else "Mode Hemat Baterai mati. Tab kembali instan.",
                             Toast.LENGTH_SHORT
                         ).show()
+                    }
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // Mode Gelap: kulit aplikasi saja, halaman web tidak
+            // dipaksa gelap. Pastel terang tetap default.
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(CardWhite)
+                    .border(1.dp, if (appState.darkMode) AccentBlue else BorderSoft, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Mode Gelap", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (appState.darkMode) "Nyala: dashboard dan menu gelap, halaman Muse tetap aslinya."
+                        else "Mati: pastel terang seperti biasa.",
+                        color = TextSecondary, fontSize = 11.sp
+                    )
+                }
+                Switch(
+                    checked = appState.darkMode,
+                    onCheckedChange = { on ->
+                        updateAndSave(
+                            appState.copy(darkMode = on, darkModeSet = true)
+                        )
+                        AppTheme.set(context, on)
                     }
                 )
             }

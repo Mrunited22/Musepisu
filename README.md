@@ -13,8 +13,9 @@ tanpa layanan lain. Fork dari Onepisu.
   lewat tunnel, SSH mati/putus = direct dan menyambung ulang otomatis
   di latar belakang. Catatan: saat direct dengan IP Indonesia, Muse
   bisa menolak wilayah
-- Cookie pihak ketiga menyala, WebRTC mati, download lewat tunnel
-  saat tunnel terhubung, backup & cleartext traffic dimatikan
+- Cookie pihak ketiga menyala, WebRTC mati, download streaming
+  native lewat tunnel saat tunnel terhubung, upload file/galeria
+  bekerja, backup & cleartext traffic dimatikan
 - Export/Import Sync terenkripsi password, ikut membawa pengaturan SSH;
   file lama tetap bisa diimport, import hanya mengisi cookie yang kosong
 - Identitas browser Pixel 8
@@ -28,7 +29,7 @@ dengan Onepisu di HP yang sama. Data akun dan pengaturan SSH terpisah.
 Build APK lewat GitHub Actions (workflow "Build Musepisu APK",
 artifact `Musepisu-release-apk`, `Musepisu2-release-apk`, dan `Musepisu45-release-apk`).
 
-## Musepisu45 (v1.4.7)
+## Musepisu45 (v1.4.8)
 
 Flavor ketiga `empatlima`, paket `com.mrunited.musepisu45`, nama
 **Musepisu45**, badge icon 45, data terpisah dan bisa dipasang
@@ -47,11 +48,31 @@ berdampingan dengan Musepisu/Musepisu 2.
 - Halaman Muse/Split hanya dimuat sesudah ProxyController override
   terpasang tanpa fallback direct dan cek IP lewat tunnel/proxy
   membuktikan negara exit bukan Indonesia.
-- SSH/proxy/VPN eksternal putus, ganti WiFi/data, atau aplikasi kembali aktif:
-  halaman langsung dikunci/dikosongkan, pool dihentikan, request
-  diblokir, override tetap menunjuk tunnel/proxy mati. Reconnect
-  memakai pengaturan yang sama dan halaman hanya dibuka lagi
-  sesudah verifikasi negara non-Indonesia berhasil.
+- SSH/proxy/VPN eksternal putus atau ganti WiFi/data: halaman
+  dibekukan di tempat di belakang overlay "Koneksi putus,
+  menyambung ulang..." tanpa dikosongkan/dihancurkan. Tab, Split,
+  DOM, scroll, dan sesi dipertahankan; request diblokir dan
+  override menunjuk proxy mati. Reconnect otomatis memakai
+  pengaturan yang sama, negara + timezone diverifikasi ulang, lalu
+  halaman yang sehat di-resume tanpa reload. Reload hanya bila
+  halaman error/masih memuat. Balik dari pemilih file atau jeda
+  singkat dengan rute sama tidak membekukan halaman.
+- Download file: Musepisu 1/2 direct memakai DownloadManager.
+  Tunnel aktif dan Musepisu45 memakai streaming native lewat rute
+  SSH/proxy/VPN eksternal terverifikasi (cookie + User-Agent,
+  redirect, nama Content-Disposition, folder Download), bukan
+  fetch halaman/CORS/base64. Tunnel putus di tengah download =
+  gagal dan file parsial dihapus, tidak lanjut direct. Blob
+  dikirim per potongan 256 KB. Popup dari sentuhan user dibuka di
+  WebView terkunci yang sama dengan download/upload yang sama.
+- Upload file/foto dari galeri atau file manager bekerja di
+  halaman utama, Split, dan popup. Kamera/mikrofon/lokasi web
+  tetap ditolak; tidak ada izin kamera yang diminta.
+- Mode Gelap sederhana di dashboard untuk kulit aplikasi
+  (dashboard, toolbar, overlay, dialog), tersimpan lokal dan ikut
+  backup sebagai field tambahan yang aman untuk backup lama.
+  Pastel terang tetap default dan halaman web tidak dipaksa
+  gelap.
 - Backup tetap format `musepisu-sync-encrypted` yang sama dengan
   Musepisu, Musepisu 2, Onepisu, dan Desktop. Backup lama mode
   DIRECT diarahkan ke SSH/proxy tanpa membuang pengaturan; mode

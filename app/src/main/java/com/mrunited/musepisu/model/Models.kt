@@ -43,7 +43,12 @@ data class AppState(
     // awal). False = state lama, tab awal diisi akun yang sudah login.
     val tabPinsSet: Boolean = false,
     // v1.4.2 Mode Hemat Baterai: hanya akun yang dipakai yang hidup.
-    val batterySaver: Boolean = false
+    val batterySaver: Boolean = false,
+    // v1.4.8 Mode Gelap kulit aplikasi. Default pastel terang.
+    // darkModeSet membedakan backup lama (belum ada field tema,
+    // tema HP sekarang dipertahankan) dari pilihan eksplisit user.
+    val darkMode: Boolean = false,
+    val darkModeSet: Boolean = false
 )
 
 object DefaultCatalog {

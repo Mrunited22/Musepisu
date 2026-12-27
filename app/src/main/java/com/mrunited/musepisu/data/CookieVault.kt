@@ -288,7 +288,11 @@ class CookieVault(private val context: Context) {
             services = mergedServices,
             accounts = currentById.values.toList(),
             tabPinsSet = current.tabPinsSet || imported.tabPinsSet,
-            batterySaver = current.batterySaver || imported.batterySaver
+            batterySaver = current.batterySaver || imported.batterySaver,
+            // Backup baru membawa pilihan tema eksplisit; backup lama
+            // tanpa field tema tidak mengubah tema HP sekarang.
+            darkMode = if (imported.darkModeSet) imported.darkMode else current.darkMode,
+            darkModeSet = current.darkModeSet || imported.darkModeSet
         ))
         saveState(next)
         return SyncImportResult(next, importedNet)
@@ -624,6 +628,8 @@ class CookieVault(private val context: Context) {
         root.put("activeAccountId", state.activeAccountId ?: JSONObject.NULL)
         root.put("tabPinsSet", state.tabPinsSet)
         root.put("batterySaver", state.batterySaver)
+        root.put("darkMode", state.darkMode)
+        root.put("darkModeSet", state.darkModeSet)
         val svcArr = JSONArray()
         for (s in state.services) {
             svcArr.put(JSONObject().apply {
@@ -686,6 +692,14 @@ class CookieVault(private val context: Context) {
             }
             accounts.add(AccountSlot(o.getString("id"), o.getString("serviceId"), o.getString("label"), o.optBoolean("isFavorite", false), o.optBoolean("isTabPinned", false), cookies, origins))
         }
-        return AppState(finalServices, accounts, activeId, root.optBoolean("tabPinsSet", false), root.optBoolean("batterySaver", false))
+        return AppState(
+            finalServices,
+            accounts,
+            activeId,
+            root.optBoolean("tabPinsSet", false),
+            root.optBoolean("batterySaver", false),
+            root.optBoolean("darkMode", false),
+            root.optBoolean("darkModeSet", root.has("darkMode"))
+        )
     }
 }

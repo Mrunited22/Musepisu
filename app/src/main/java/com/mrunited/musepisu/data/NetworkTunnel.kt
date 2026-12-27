@@ -107,12 +107,19 @@ object SshTunnel {
     @Volatile private var lastSettings: NetSettings? = null
     @Volatile private var manualDisconnect = true
     @Volatile private var reconnecting = false
+    @Volatile private var reconnectGeneration: Long = 0L
+
+    fun isReconnecting(): Boolean = reconnecting
 
     suspend fun connect(settings: NetSettings, context: Context? = null): Pair<Boolean, String> {
         if (context != null) appContext = context.applicationContext
         TunnelGate.invalidate("SSH sedang disambungkan ulang")
         lastSettings = NetworkTunnel.normalizeSettings(settings)
         manualDisconnect = false
+        // Sambungan manual membatalkan loop reconnect lama supaya
+        // tidak ada dua percobaan SSH balapan.
+        reconnectGeneration++
+        reconnecting = false
         return connectInternal(lastSettings!!)
     }
 
@@ -129,10 +136,10 @@ object SshTunnel {
             sess.setPassword(settings.sshPass)
             sess.setConfig("StrictHostKeyChecking", "no")
             sess.setConfig("PreferredAuthentications", "password,keyboard-interactive")
-            sess.serverAliveInterval = 10000
+            sess.serverAliveInterval = 5000
             sess.serverAliveCountMax = 2
-            sess.timeout = 15000
-            sess.connect(15000)
+            sess.timeout = 12000
+            sess.connect(12000)
 
             val ss = ServerSocket(0, 128, InetAddress.getByName("127.0.0.1"))
             localSocksPort = ss.localPort
@@ -165,6 +172,7 @@ object SshTunnel {
         TunnelGate.invalidate("SSH diputus")
         // Putus manual oleh user: jangan sambung ulang otomatis.
         manualDisconnect = true
+        reconnectGeneration++
         reconnecting = false
         disconnectInternal()
         statusText.value = "Terputus"
@@ -181,9 +189,9 @@ object SshTunnel {
     private fun monitorLoop(ss: ServerSocket, sess: Session) {
         var ticks = 0
         while (!ss.isClosed && isRunning.value) {
-            try { Thread.sleep(3_000) } catch (_: Exception) { break }
+            try { Thread.sleep(2_000) } catch (_: Exception) { break }
             ticks++
-            // Keepalive aktif tiap ~9 detik: server mati terdeteksi jauh
+            // Keepalive aktif tiap ~6 detik: server mati terdeteksi jauh
             // lebih cepat daripada menunggu timeout TCP.
             if (ticks % 3 == 0) {
                 try { sess.sendKeepAliveMsg() } catch (_: Exception) {
@@ -198,31 +206,38 @@ object SshTunnel {
         }
     }
 
-    // Sambung ulang otomatis dengan jeda bertahap kalau putus bukan
-    // karena user. Maksimal 3 kali: 5, 15, 30 detik.
+    // Sambung ulang otomatis cepat dengan jeda bertahap kalau putus
+    // bukan karena user: 1, 2, 4, 8, 15, lalu 30 detik. Sesudah itu
+    // Browser tetap mencoba berkala selama halaman terkunci.
     private fun scheduleReconnect() {
         val settings = lastSettings ?: return
         if (manualDisconnect || reconnecting) return
         if (settings.sshHost.isBlank() || settings.sshUser.isBlank()) return
         reconnecting = true
+        val generation = ++reconnectGeneration
         pool.execute {
-            val delaysSec = listOf(1, 3, 7, 15)
+            val delaysSec = listOf(1, 2, 4, 8, 15, 30, 30, 30)
             var restored = false
             for ((index, waitSec) in delaysSec.withIndex()) {
-                if (manualDisconnect) break
-                statusText.value =
-                    "SSH terputus, menyambung ulang dalam $waitSec detik (percobaan ${index + 1}/${delaysSec.size})..."
+                if (manualDisconnect || generation != reconnectGeneration) break
                 appContext?.let {
                     TunnelKeepAliveService.start(it, "SSH terputus, menyambung ulang...")
                 }
-                try { Thread.sleep(waitSec * 1000L) } catch (_: Exception) { break }
-                if (manualDisconnect) break
+                var remaining = waitSec
+                while (remaining > 0) {
+                    if (manualDisconnect || generation != reconnectGeneration) break
+                    statusText.value =
+                        "SSH terputus, menyambung ulang dalam $remaining detik (percobaan ${index + 1}/${delaysSec.size})..."
+                    try { Thread.sleep(1_000L) } catch (_: Exception) { break }
+                    remaining--
+                }
+                if (manualDisconnect || generation != reconnectGeneration) break
                 statusText.value = "Menyambung ulang SSH (percobaan ${index + 1}/${delaysSec.size})..."
                 val (ok, _) = kotlinx.coroutines.runBlocking { connectInternal(settings) }
                 if (ok) { restored = true; break }
             }
-            reconnecting = false
-            if (!restored && !manualDisconnect) {
+            if (generation == reconnectGeneration) reconnecting = false
+            if (!restored && !manualDisconnect && generation == reconnectGeneration) {
                 statusText.value = if (BuildConfig.IS_TUNNEL_ONLY)
                     "SSH terputus, sambung ulang gagal. Halaman tetap terkunci; hubungkan manual di menu Jaringan."
                 else
@@ -400,6 +415,11 @@ object TunnelGate {
             NetworkTunnel.hasExternalVpn(context)
     }
 
+    /** Snapshot generasi bukti untuk unduhan native: putus/ganti
+     *  jaringan menaikkan generasi, unduhan wajib gagal (fail-closed),
+     *  tidak boleh lanjut lewat rute lain. */
+    fun generationSnapshot(): Long = generation
+
     suspend fun verify(context: Context): IpStatus {
         if (!BuildConfig.IS_TUNNEL_ONLY) return NetworkTunnel.fetchCurrentIp(context)
         val ctx = context.applicationContext
@@ -427,6 +447,11 @@ object TunnelGate {
                 return err
             }
             if (settings.mode == TunnelMode.SSH && !SshTunnel.isRunning.value) {
+                if (SshTunnel.isReconnecting()) {
+                    val err = IpStatus(error = "SSH sedang menyambung ulang")
+                    statusText.value = "Locked: ${SshTunnel.statusText.value}"
+                    return err
+                }
                 if (settings.sshHost.isBlank() || settings.sshUser.isBlank()) {
                     val err = IpStatus(error = "Enter SSH host and username first")
                     statusText.value = "Locked: ${err.error}"
@@ -649,6 +674,10 @@ object NetworkTunnel {
         }
     }
 
+    @Volatile private var watchedDefaultNetwork: Network? = null
+    @Volatile private var watchedDefaultHadVpn: Boolean = false
+    @Volatile private var watchedVpnNetwork: Network? = null
+
     fun ensureNetworkWatch(context: Context) {
         if (!BuildConfig.IS_TUNNEL_ONLY || networkWatchRegistered) return
         synchronized(this) {
@@ -656,45 +685,84 @@ object NetworkTunnel {
             try {
                 val cm = context.applicationContext
                     .getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                watchedDefaultNetwork = cm.activeNetwork
+                watchedDefaultHadVpn = watchedDefaultNetwork?.let {
+                    cm.getNetworkCapabilities(it)
+                        ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+                } ?: false
+                if (watchedDefaultHadVpn) watchedVpnNetwork = watchedDefaultNetwork
+
                 val request = NetworkRequest.Builder()
                     .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                     .build()
                 cm.registerNetworkCallback(request, object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {
-                        TunnelGate.invalidate("jaringan berubah")
+                        // Jaringan baru yang bukan default aplikasi
+                        // tidak mengunci halaman. Default benar-benar
+                        // berganti = bukti lama tidak sah.
+                        if (network != watchedDefaultNetwork &&
+                            network == cm.activeNetwork
+                        ) {
+                            watchedDefaultNetwork = network
+                            TunnelGate.invalidate("jaringan berubah")
+                        }
                     }
                     override fun onLost(network: Network) {
-                        TunnelGate.invalidate("jaringan terputus")
+                        if (network == watchedDefaultNetwork) {
+                            watchedDefaultNetwork = cm.activeNetwork
+                            watchedDefaultHadVpn = false
+                            TunnelGate.invalidate("jaringan terputus")
+                        }
                     }
                     override fun onCapabilitiesChanged(
                         network: Network,
                         capabilities: NetworkCapabilities
                     ) {
-                        TunnelGate.invalidate("jaringan berubah")
+                        // Perubahan sinyal/kecepatan pada jaringan
+                        // yang sama bukan disconnect. Hanya perubahan
+                        // transport VPN pada default yang membatalkan
+                        // bukti; exit tetap dicek berkala.
+                        if (network == watchedDefaultNetwork) {
+                            val hasVpn = capabilities.hasTransport(
+                                NetworkCapabilities.TRANSPORT_VPN
+                            )
+                            if (hasVpn != watchedDefaultHadVpn) {
+                                watchedDefaultHadVpn = hasVpn
+                                TunnelGate.invalidate("jaringan berubah")
+                            }
+                        }
                     }
                 })
                 // Callback khusus transport VPN: VPN eksternal
-                // muncul/hilang/berubah langsung membatalkan bukti,
-                // Browser mengunci halaman dan memasang proxy mati.
+                // muncul/hilang langsung membatalkan bukti. Perubahan
+                // capability biasa pada VPN yang sama diabaikan supaya
+                // halaman tidak dikit-dikit membeku.
                 val vpnRequest = NetworkRequest.Builder()
                     .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
                     .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                     .build()
                 cm.registerNetworkCallback(vpnRequest, object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {
-                        TunnelGate.invalidate("VPN eksternal berubah")
+                        if (network != watchedVpnNetwork) {
+                            watchedVpnNetwork = network
+                            TunnelGate.invalidate("VPN eksternal berubah")
+                        }
                     }
                     override fun onLost(network: Network) {
-                        TunnelGate.invalidate("VPN eksternal terputus")
+                        if (network == watchedVpnNetwork) {
+                            watchedVpnNetwork = null
+                            TunnelGate.invalidate("VPN eksternal terputus")
+                        }
                     }
                     override fun onCapabilitiesChanged(
                         network: Network,
                         capabilities: NetworkCapabilities
                     ) {
-                        if (!capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                        if (network == watchedVpnNetwork &&
+                            !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                        ) {
+                            watchedVpnNetwork = null
                             TunnelGate.invalidate("VPN eksternal terputus")
-                        } else {
-                            TunnelGate.invalidate("VPN eksternal berubah")
                         }
                     }
                 })
@@ -718,6 +786,121 @@ object NetworkTunnel {
             caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
         } catch (_: Exception) {
             false
+        }
+    }
+
+    /**
+     * Rute unduhan native (streaming Java, bukan fetch di halaman).
+     * Mengembalikan null hanya untuk Musepisu 1/2 tanpa tunnel aktif:
+     * pemanggil memakai DownloadManager Android seperti biasa.
+     * Musepisu45 tidak pernah null/direct: belum terverifikasi =
+     * IllegalStateException dan unduhan diblokir.
+     */
+    data class DownloadRoute(
+        val proxy: Proxy,
+        val proxyAuthorization: String?,
+        val settings: NetSettings,
+        val routeKeyAtStart: String,
+        val sshLocalPort: Int,
+        val gateGeneration: Long
+    )
+
+    fun downloadRoute(context: Context): DownloadRoute? {
+        val s = load(context)
+        if (BuildConfig.IS_TUNNEL_ONLY &&
+            !TunnelGate.isVerifiedFor(context, s)
+        ) {
+            throw IllegalStateException("Tunnel belum terverifikasi")
+        }
+        fun route(proxy: Proxy, auth: String? = null) = DownloadRoute(
+            proxy = proxy,
+            proxyAuthorization = auth,
+            settings = s,
+            routeKeyAtStart = routeKey(s),
+            sshLocalPort = SshTunnel.localSocksPort,
+            gateGeneration = TunnelGate.generationSnapshot()
+        )
+        return when (s.mode) {
+            TunnelMode.DIRECT -> {
+                if (BuildConfig.IS_TUNNEL_ONLY) {
+                    throw IllegalStateException("Mode direct tidak tersedia di Musepisu45")
+                }
+                null
+            }
+            TunnelMode.EXTERNAL_VPN -> {
+                // Hanya Musepisu45 (1/2 menormalkan ke DIRECT).
+                // NO_PROXY = rute sistem, sah hanya karena gerbang
+                // sudah membuktikan transport VPN + exit non-ID.
+                if (!hasExternalVpn(context)) {
+                    throw IllegalStateException("VPN eksternal belum menyala")
+                }
+                route(Proxy.NO_PROXY)
+            }
+            TunnelMode.SSH -> {
+                if (SshTunnel.isRunning.value && SshTunnel.localSocksPort > 0) {
+                    route(
+                        Proxy(
+                            Proxy.Type.SOCKS,
+                            InetSocketAddress("127.0.0.1", SshTunnel.localSocksPort)
+                        )
+                    )
+                } else if (BuildConfig.IS_TUNNEL_ONLY) {
+                    throw IllegalStateException("SSH belum terhubung")
+                } else {
+                    null
+                }
+            }
+            TunnelMode.PROXY -> {
+                if (s.proxyHost.isBlank() || s.proxyPort !in 1..65535) {
+                    if (BuildConfig.IS_TUNNEL_ONLY) {
+                        throw IllegalStateException("Proxy belum diisi")
+                    }
+                    null
+                } else if (s.proxyType == "SOCKS5" && s.proxyUser.isNotBlank()) {
+                    // HttpURLConnection tidak punya API kredensial
+                    // SOCKS per-koneksi yang aman (Authenticator global
+                    // bisa membocorkan kredensial ke tantangan lain).
+                    // Gagal jelas, jangan diam-diam direct/tanpa auth.
+                    throw IllegalStateException(
+                        "Proxy SOCKS5 berpassword belum didukung untuk unduhan"
+                    )
+                } else {
+                    val auth = if (s.proxyType != "SOCKS5" && s.proxyUser.isNotBlank()) {
+                        "Basic " + Base64.getEncoder().encodeToString(
+                            "${s.proxyUser}:${s.proxyPass}".toByteArray(Charsets.UTF_8)
+                        )
+                    } else null
+                    route(
+                        Proxy(
+                            if (s.proxyType == "SOCKS5") Proxy.Type.SOCKS else Proxy.Type.HTTP,
+                            InetSocketAddress.createUnresolved(s.proxyHost.trim(), s.proxyPort)
+                        ),
+                        auth
+                    )
+                }
+            }
+        }
+    }
+
+    /** Rute unduhan masih persis rute awal? Dicek sebelum redirect
+     *  dan berkala saat streaming. Tunnel putus/berubah = false,
+     *  unduhan dibatalkan dan file parsial dihapus pemanggil. */
+    fun isDownloadRouteStillValid(context: Context, route: DownloadRoute): Boolean {
+        val current = load(context)
+        if (routeKey(current) != route.routeKeyAtStart) return false
+        if (BuildConfig.IS_TUNNEL_ONLY) {
+            if (TunnelGate.generationSnapshot() != route.gateGeneration) return false
+            if (!TunnelGate.isVerifiedFor(context, current)) return false
+        }
+        return when (route.settings.mode) {
+            TunnelMode.SSH ->
+                SshTunnel.isRunning.value &&
+                    SshTunnel.localSocksPort == route.sshLocalPort &&
+                    route.sshLocalPort > 0
+            TunnelMode.EXTERNAL_VPN -> hasExternalVpn(context)
+            TunnelMode.PROXY ->
+                current.proxyHost.isNotBlank() && current.proxyPort in 1..65535
+            TunnelMode.DIRECT -> !BuildConfig.IS_TUNNEL_ONLY
         }
     }
 
